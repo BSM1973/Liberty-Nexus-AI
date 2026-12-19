@@ -1,0 +1,2 @@
+# v0.2.5
+Shared GGUF model cache per loaded binary, two entries and 8 GiB file-size accounting budget. LRU eviction only for unused entries. Separate inference contexts per request. Budget is not a measured RAM cap; context memory is not counted. Cache loading is serialized and not cancellable while loading. Replacing a model at the same path requires restarting the binary. No shared job queue, priority scheduling, GPU or physical qualification yet. Never use on audio thread.

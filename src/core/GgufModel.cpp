@@ -1,4 +1,5 @@
 #include "nexus/GgufModel.h"
+#include "nexus/ResourceCache.h"
 #include <llama.h>
 #include <algorithm>
 #include <fstream>
@@ -9,13 +10,13 @@ namespace {
 struct Runtime { Runtime(){ llama_backend_init(); } ~Runtime(){ llama_backend_free(); } };
 Runtime& runtime(){ static Runtime r; return r; }
 class GgufModel final : public LocalModel {
-    llama_model* model_ = nullptr;
+    std::shared_ptr<llama_model> model_;
     std::shared_ptr<std::atomic_bool> cancelled_;
     std::function<void(std::string_view)> progress_;
     void check() const { if(cancelled_ && cancelled_->load()) throw std::runtime_error("Génération annulée."); }
 public:
     GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p):cancelled_(std::move(c)),progress_(std::move(p)){}
-    ~GgufModel() override { if(model_) llama_model_free(model_); }
+    ~GgufModel() override = default;
     void load(const std::filesystem::path& path) override {
         check();
         std::ifstream in(path, std::ios::binary);
@@ -23,27 +24,29 @@ public:
         if(!in.read(magic,4) || std::string_view(magic,4)!="GGUF")
             throw std::runtime_error("Format GGUF invalide.");
         (void)runtime();
+        static ResourceCache cache(8ULL*1024*1024*1024,2);
         auto params = llama_model_default_params();
         params.n_gpu_layers = 0;
         auto utf8 = path.u8string();
-        auto* next = llama_model_load_from_file(reinterpret_cast<const char*>(utf8.c_str()), params);
-        if(!next) throw std::runtime_error("Chargement GGUF impossible.");
-        if(model_) llama_model_free(model_);
-        model_ = next;
+        model_=std::static_pointer_cast<llama_model>(cache.acquire(path,[&]()->ResourceCache::Resource{
+            auto* next=llama_model_load_from_file(reinterpret_cast<const char*>(utf8.c_str()),params);
+            if(!next)throw std::runtime_error("Chargement GGUF impossible.");
+            return std::shared_ptr<llama_model>(next,llama_model_free);
+        }));
     }
     std::string infer(std::string_view prompt, std::string_view agent) override {
         check();
         if(!model_) throw std::runtime_error("Modèle absent.");
         if(prompt.size()>8192 || agent.size()>128) throw std::runtime_error("Instruction trop longue.");
         const std::string input = "You are a music production assistant. Role: "+std::string(agent)+"\nUser: "+std::string(prompt)+"\nAssistant:";
-        const auto* vocab = llama_model_get_vocab(model_);
+        const auto* vocab = llama_model_get_vocab(model_.get());
         std::vector<llama_token> tokens(input.size()+16);
         auto n = llama_tokenize(vocab,input.data(),static_cast<int>(input.size()),tokens.data(),static_cast<int>(tokens.size()),true,false);
         if(n<=0 || n>1536) throw std::runtime_error("Contexte invalide ou trop long.");
         tokens.resize(static_cast<size_t>(n));
         auto cp = llama_context_default_params();
         cp.n_ctx=2048; cp.n_batch=2048; cp.n_threads=4; cp.n_threads_batch=4;
-        std::unique_ptr<llama_context,decltype(&llama_free)> ctx(llama_init_from_model(model_,cp),llama_free);
+        std::unique_ptr<llama_context,decltype(&llama_free)> ctx(llama_init_from_model(model_.get(),cp),llama_free);
         if(!ctx) throw std::runtime_error("Création du contexte impossible.");
         std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)> sampler(llama_sampler_init_greedy(),llama_sampler_free);
         if(!sampler) throw std::runtime_error("Échantillonneur indisponible.");
