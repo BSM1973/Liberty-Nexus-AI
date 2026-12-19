@@ -8,7 +8,7 @@ NexusEditor::NexusEditor(NexusProcessor& processor) : juce::AudioProcessorEditor
     title_.setFont(juce::Font(juce::FontOptions(30.f, juce::Font::bold)));
     title_.setColour(juce::Label::textColourId, juce::Colours::white);
     addAndMakeVisible(title_);
-    subtitle_.setText("UNIVERSAL NEURAL INTELLIGENCE  /  v0.1", juce::dontSendNotification);
+    subtitle_.setText("UNIVERSAL NEURAL INTELLIGENCE  /  v0.1.1", juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId, juce::Colour(0xff6bcfff));
     addAndMakeVisible(subtitle_);
     language_.addItem("Français", 1); language_.addItem("English", 2);
@@ -30,7 +30,7 @@ NexusEditor::NexusEditor(NexusProcessor& processor) : juce::AudioProcessorEditor
     addAndMakeVisible(state_);
     for (const auto& a : nexus::AgentRegistry::all()) {
         auto* label = new juce::Label();
-        label->setText(juce::String(a.displayName) + "  ·  OFFLINE", juce::dontSendNotification);
+        label->setText(juce::String::fromUTF8(a.displayName.data(), static_cast<int>(a.displayName.size())) + "  ·  OFFLINE", juce::dontSendNotification);
         label->setColour(juce::Label::textColourId, juce::Colour(0xff94b9d1));
         label->setFont(juce::Font(juce::FontOptions(13.f)));
         addAndMakeVisible(label); agents_.add(label);
