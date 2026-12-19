@@ -10,9 +10,14 @@ struct Runtime { Runtime(){ llama_backend_init(); } ~Runtime(){ llama_backend_fr
 Runtime& runtime(){ static Runtime r; return r; }
 class GgufModel final : public LocalModel {
     llama_model* model_ = nullptr;
+    std::shared_ptr<std::atomic_bool> cancelled_;
+    std::function<void(std::string_view)> progress_;
+    void check() const { if(cancelled_ && cancelled_->load()) throw std::runtime_error("Génération annulée."); }
 public:
+    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p):cancelled_(std::move(c)),progress_(std::move(p)){}
     ~GgufModel() override { if(model_) llama_model_free(model_); }
     void load(const std::filesystem::path& path) override {
+        check();
         std::ifstream in(path, std::ios::binary);
         char magic[4]{};
         if(!in.read(magic,4) || std::string_view(magic,4)!="GGUF")
@@ -27,6 +32,7 @@ public:
         model_ = next;
     }
     std::string infer(std::string_view prompt, std::string_view agent) override {
+        check();
         if(!model_) throw std::runtime_error("Modèle absent.");
         if(prompt.size()>8192 || agent.size()>128) throw std::runtime_error("Instruction trop longue.");
         const std::string input = "You are a music production assistant. Role: "+std::string(agent)+"\nUser: "+std::string(prompt)+"\nAssistant:";
@@ -41,15 +47,18 @@ public:
         if(!ctx) throw std::runtime_error("Création du contexte impossible.");
         std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)> sampler(llama_sampler_init_greedy(),llama_sampler_free);
         if(!sampler) throw std::runtime_error("Échantillonneur indisponible.");
+        check();
         if(llama_decode(ctx.get(),llama_batch_get_one(tokens.data(),n))!=0) throw std::runtime_error("Décodage initial impossible.");
         std::string output;
         for(int i=0;i<256;++i){
+            check();
             auto token=llama_sampler_sample(sampler.get(),ctx.get(),-1);
             if(llama_vocab_is_eog(vocab,token)) break;
             char piece[256];
             int len=llama_token_to_piece(vocab,token,piece,sizeof(piece),0,false);
             if(len<0) throw std::runtime_error("Token trop long.");
             output.append(piece,static_cast<size_t>(len));
+            if(progress_) progress_(output);
             if(llama_decode(ctx.get(),llama_batch_get_one(&token,1))!=0) throw std::runtime_error("Décodage impossible.");
         }
         if(output.empty()) throw std::runtime_error("Réponse vide.");
@@ -57,5 +66,5 @@ public:
     }
 };
 }
-std::unique_ptr<LocalModel> makeGgufModel(){ return std::make_unique<GgufModel>(); }
+std::unique_ptr<LocalModel> makeGgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p){ return std::make_unique<GgufModel>(std::move(c),std::move(p)); }
 }

@@ -4,6 +4,7 @@
 #include "nexus/ModelManager.h"
 #include "nexus/LocalInference.h"
 #include <thread>
+#include <atomic>
 class NexusEditor final : public juce::AudioProcessorEditor {
 public:
     explicit NexusEditor(NexusProcessor&);
@@ -18,11 +19,12 @@ private:
     void run();
     juce::ComboBox language_, agents_, models_;
     juce::Label title_, subtitle_, state_, details_;
-    juce::TextButton import_, assign_, remove_, execute_;
+    juce::TextButton import_, assign_, remove_, execute_, cancel_;
     juce::TextEditor instruction_, output_;
     nexus::ModelManager manager_;
     std::vector<nexus::ModelInfo> entries_;
     std::unique_ptr<juce::FileChooser> chooser_;
     std::thread worker_;
+    std::shared_ptr<std::atomic_bool> cancelled_;
     bool busy_=false;
 };

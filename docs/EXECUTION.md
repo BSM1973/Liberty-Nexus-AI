@@ -1,0 +1,2 @@
+# v0.2.4 execution
+Cooperative cancellation at token boundaries and before model loading/prefill, progressive text delivery via message thread, explicit completion/error/cancel states. One job per editor. Cancellation does not interrupt an active model load or decode; editor destruction still joins the worker. Model caching, bounded shared queue, multi-instance settings synchronization, GPU and actual model qualification remain pending. No audio callback inference.
