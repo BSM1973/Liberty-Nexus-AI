@@ -23,6 +23,6 @@ private:
     nexus::ModelManager manager_;
     std::vector<nexus::ModelInfo> entries_;
     std::unique_ptr<juce::FileChooser> chooser_;
-    std::jthread worker_;
+    std::thread worker_;
     bool busy_=false;
 };
