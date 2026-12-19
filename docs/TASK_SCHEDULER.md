@@ -1,0 +1,2 @@
+# v0.2.6
+One active inference and eight waiting requests per loaded plugin binary. Priority ordering with FIFO ties; current UI submits normal priority only. Cooperative queued cancellation checks every 25 ms. No audio-thread use. Separate binaries/processes do not share the scheduler. Editor closure still joins its worker; active model load/decode cannot be interrupted immediately. No measured CPU/RAM guarantees or physical qualification.

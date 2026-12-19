@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyNexusAI VERSION 0.2.5 LANGUAGES C CXX)
+project(LibertyNexusAI VERSION 0.2.6 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NEXUS_BUILD_TESTS "Build engine tests" ON)
@@ -9,7 +9,8 @@ add_library(nexus_core STATIC
     src/core/NeuralCoordinator.cpp
     src/core/LocalInference.cpp
     src/core/ModelManager.cpp
-    src/core/ResourceCache.cpp)
+    src/core/ResourceCache.cpp
+    src/core/TaskScheduler.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(nexus_core PUBLIC Threads::Threads)
 target_include_directories(nexus_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -74,6 +75,15 @@ if(NEXUS_BUILD_TESTS)
         target_compile_options(nexus_resource_tests PRIVATE -UNDEBUG)
     endif()
     add_test(NAME nexus_resource_tests COMMAND nexus_resource_tests)
+    add_executable(nexus_scheduler_tests tests/scheduler_tests.cpp)
+    target_link_libraries(nexus_scheduler_tests PRIVATE nexus_core)
+    if(MSVC)
+        target_compile_options(nexus_scheduler_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(nexus_scheduler_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME nexus_scheduler_tests COMMAND nexus_scheduler_tests)
+    set_tests_properties(nexus_scheduler_tests PROPERTIES TIMEOUT 10)
 endif()
 if(NEXUS_BUILD_PLUGIN)
     include(FetchContent)
