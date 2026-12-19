@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyNexusAI VERSION 0.2.1 LANGUAGES C CXX)
+project(LibertyNexusAI VERSION 0.2.1.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NEXUS_BUILD_TESTS "Build engine tests" ON)
@@ -28,7 +28,11 @@ if(NEXUS_ENABLE_LLAMA)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(llama_cpp GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git GIT_TAG b5046 GIT_SHALLOW TRUE)
+    # The pinned llama.cpp revision uses pre-C++20 UTF-8 literals.
+    # Scope its language standard to the dependency; NEXUS remains C++20.
+    set(CMAKE_CXX_STANDARD 17)
     FetchContent_MakeAvailable(llama_cpp)
+    set(CMAKE_CXX_STANDARD 20)
     target_sources(nexus_core PRIVATE src/core/GgufModel.cpp)
     target_link_libraries(nexus_core PUBLIC llama)
     add_executable(nexus_gguf_smoke tests/gguf_smoke.cpp)
