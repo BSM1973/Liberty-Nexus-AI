@@ -11,11 +11,12 @@ struct Runtime { Runtime(){ llama_backend_init(); } ~Runtime(){ llama_backend_fr
 Runtime& runtime(){ static Runtime r; return r; }
 class GgufModel final : public LocalModel {
     std::shared_ptr<llama_model> model_;
+    ComputeMode mode_;
     std::shared_ptr<std::atomic_bool> cancelled_;
     std::function<void(std::string_view)> progress_;
     void check() const { if(cancelled_ && cancelled_->load()) throw std::runtime_error("Génération annulée."); }
 public:
-    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p):cancelled_(std::move(c)),progress_(std::move(p)){}
+    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode):mode_(mode),cancelled_(std::move(c)),progress_(std::move(p)){}
     ~GgufModel() override = default;
     void load(const std::filesystem::path& path) override {
         check();
@@ -24,15 +25,21 @@ public:
         if(!in.read(magic,4) || std::string_view(magic,4)!="GGUF")
             throw std::runtime_error("Format GGUF invalide.");
         (void)runtime();
-        static ResourceCache cache(8ULL*1024*1024*1024,2);
+        static ResourceCache cpuCache(4ULL*1024*1024*1024,1);
+        static ResourceCache gpuCache(4ULL*1024*1024*1024,1);
         auto params = llama_model_default_params();
-        params.n_gpu_layers = 0;
+        const bool gpu=mode_==ComputeMode::automatic && llama_supports_gpu_offload();
+        params.n_gpu_layers = gpu ? 999 : 0;
         auto utf8 = path.u8string();
-        model_=std::static_pointer_cast<llama_model>(cache.acquire(path,[&]()->ResourceCache::Resource{
+        auto load=[&](ResourceCache& cache){return std::static_pointer_cast<llama_model>(cache.acquire(path,[&]()->ResourceCache::Resource{
             auto* next=llama_model_load_from_file(reinterpret_cast<const char*>(utf8.c_str()),params);
             if(!next)throw std::runtime_error("Chargement GGUF impossible.");
             return std::shared_ptr<llama_model>(next,llama_model_free);
-        }));
+        }));};
+        if(gpu){
+            try{model_=load(gpuCache);}
+            catch(const std::exception&){check();params.n_gpu_layers=0;model_=load(cpuCache);}
+        }else model_=load(cpuCache);
     }
     std::string infer(std::string_view prompt, std::string_view agent) override {
         check();
@@ -69,5 +76,6 @@ public:
     }
 };
 }
-std::unique_ptr<LocalModel> makeGgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p){ return std::make_unique<GgufModel>(std::move(c),std::move(p)); }
+bool gpuOffloadAvailable(){ (void)runtime(); return llama_supports_gpu_offload(); }
+std::unique_ptr<LocalModel> makeGgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode){ return std::make_unique<GgufModel>(std::move(c),std::move(p),mode); }
 }
