@@ -1,0 +1,61 @@
+#include "nexus/GgufModel.h"
+#include <llama.h>
+#include <algorithm>
+#include <fstream>
+#include <stdexcept>
+#include <vector>
+namespace nexus {
+namespace {
+struct Runtime { Runtime(){ llama_backend_init(); } ~Runtime(){ llama_backend_free(); } };
+Runtime& runtime(){ static Runtime r; return r; }
+class GgufModel final : public LocalModel {
+    llama_model* model_ = nullptr;
+public:
+    ~GgufModel() override { if(model_) llama_model_free(model_); }
+    void load(const std::filesystem::path& path) override {
+        std::ifstream in(path, std::ios::binary);
+        char magic[4]{};
+        if(!in.read(magic,4) || std::string_view(magic,4)!="GGUF")
+            throw std::runtime_error("Format GGUF invalide.");
+        (void)runtime();
+        auto params = llama_model_default_params();
+        params.n_gpu_layers = 0;
+        auto utf8 = path.u8string();
+        auto* next = llama_model_load_from_file(reinterpret_cast<const char*>(utf8.c_str()), params);
+        if(!next) throw std::runtime_error("Chargement GGUF impossible.");
+        if(model_) llama_model_free(model_);
+        model_ = next;
+    }
+    std::string infer(std::string_view prompt, std::string_view agent) override {
+        if(!model_) throw std::runtime_error("Modèle absent.");
+        if(prompt.size()>8192 || agent.size()>128) throw std::runtime_error("Instruction trop longue.");
+        const std::string input = "You are a music production assistant. Role: "+std::string(agent)+"\nUser: "+std::string(prompt)+"\nAssistant:";
+        const auto* vocab = llama_model_get_vocab(model_);
+        std::vector<llama_token> tokens(input.size()+16);
+        auto n = llama_tokenize(vocab,input.data(),static_cast<int>(input.size()),tokens.data(),static_cast<int>(tokens.size()),true,false);
+        if(n<=0 || n>1536) throw std::runtime_error("Contexte invalide ou trop long.");
+        tokens.resize(static_cast<size_t>(n));
+        auto cp = llama_context_default_params();
+        cp.n_ctx=2048; cp.n_batch=2048; cp.n_threads=4; cp.n_threads_batch=4;
+        std::unique_ptr<llama_context,decltype(&llama_free)> ctx(llama_init_from_model(model_,cp),llama_free);
+        if(!ctx) throw std::runtime_error("Création du contexte impossible.");
+        std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)> sampler(llama_sampler_init_greedy(),llama_sampler_free);
+        if(!sampler) throw std::runtime_error("Échantillonneur indisponible.");
+        if(llama_decode(ctx.get(),llama_batch_get_one(tokens.data(),n))!=0) throw std::runtime_error("Décodage initial impossible.");
+        std::string output;
+        for(int i=0;i<256;++i){
+            auto token=llama_sampler_sample(sampler.get(),ctx.get(),-1);
+            if(llama_vocab_is_eog(vocab,token)) break;
+            char piece[256];
+            int len=llama_token_to_piece(vocab,token,piece,sizeof(piece),0,false);
+            if(len<0) throw std::runtime_error("Token trop long.");
+            output.append(piece,static_cast<size_t>(len));
+            if(llama_decode(ctx.get(),llama_batch_get_one(&token,1))!=0) throw std::runtime_error("Décodage impossible.");
+        }
+        if(output.empty()) throw std::runtime_error("Réponse vide.");
+        return output;
+    }
+};
+}
+std::unique_ptr<LocalModel> makeGgufModel(){ return std::make_unique<GgufModel>(); }
+}
