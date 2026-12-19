@@ -1,0 +1,48 @@
+#include "nexus/GgufModel.h"
+#include <chrono>
+#include <iostream>
+#include <filesystem>
+#include <array>
+#include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <sys/resource.h>
+#endif
+using Clock=std::chrono::steady_clock;
+double seconds(Clock::time_point t){return std::chrono::duration<double>(Clock::now()-t).count();}
+unsigned long long peakBytes(){
+#ifdef _WIN32
+ PROCESS_MEMORY_COUNTERS p{};p.cb=sizeof(p);
+ return GetProcessMemoryInfo(GetCurrentProcess(),&p,sizeof(p))?p.PeakWorkingSetSize:0;
+#else
+ rusage r{};if(getrusage(RUSAGE_SELF,&r)!=0)return 0;
+#ifdef __APPLE__
+ return r.ru_maxrss;
+#else
+ return static_cast<unsigned long long>(r.ru_maxrss)*1024;
+#endif
+#endif
+}
+int main(int argc,char** argv){
+ if(argc!=3)return 2;
+ std::string mode=argv[2];if(mode!="cpu"&&mode!="auto")return 2;
+ try{
+ auto cancel=std::make_shared<std::atomic_bool>(false);
+ size_t tokens=0;double first=0;Clock::time_point start;
+ auto model=nexus::makeGgufModel(cancel,[&](std::string_view){if(++tokens==1)first=seconds(start);},mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic);
+ auto t=Clock::now();model->load(std::filesystem::u8path(argv[1]));
+ std::cout<<"mode="<<mode<<" gpu_supported="<<nexus::gpuOffloadAvailable()<<" load_s="<<seconds(t)<<"\n";
+ const std::array<std::pair<const char*,const char*>,4> prompts{{
+ {"composer","Propose four diatonic chords in C major."},{"arranger","Suggest an eight bar rock arrangement."},{"mix","Explain bass and kick masking."},{"mentor","Explain MIDI velocity in French."}}};
+ for(int round=0;round<3;++round)for(auto [agent,prompt]:prompts){
+ tokens=0;first=0;start=Clock::now();auto output=model->infer(prompt,agent);auto elapsed=seconds(start);
+ if(output.empty()||!tokens)throw std::runtime_error("Empty inference");
+ std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
+ }
+ cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}
+ if(!rejected)throw std::runtime_error("Cancellation failed");
+ std::cout<<"PRE_CANCEL_PASS; GENERATION_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
+ }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
+}

@@ -42,4 +42,4 @@ jobs:
       - name: Configure native inference
         run: cmake -S . -B build -DNEXUS_ENABLE_LLAMA=ON -DNEXUS_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
       - name: Build native inference
-        run: cmake --build build --config Release --target nexus_gguf_smoke --parallel 2
+        run: cmake --build build --config Release --target nexus_gguf_smoke nexus_gguf_qualification --parallel 2
