@@ -1,0 +1,33 @@
+name: Nexus CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure core
+        run: cmake -S . -B build -DNEXUS_BUILD_TESTS=ON -DNEXUS_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
+      - name: Build core
+        run: cmake --build build --config Release --parallel
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
+  plugin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure plugin
+        run: cmake -S . -B build -DNEXUS_BUILD_TESTS=OFF -DNEXUS_BUILD_PLUGIN=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build plugin
+        run: cmake --build build --config Release --parallel
