@@ -1,0 +1,2 @@
+# v0.2.8.1
+Official Qwen2.5-1.5B-Instruct Q4_K_M GGUF, Apache-2.0 as listed by publisher, SHA256 pinned in tools/neural_benchmark.py. CI downloads only for benchmark, not redistribution. Three jobs run 12 actual generations each and retain logs. macOS auto may fall back to CPU; inspect offload logs. Hosted runner results are not physical M2 Ultra or DAW qualification. No results claimed until workflow completes.

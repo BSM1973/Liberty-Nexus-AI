@@ -1,0 +1,42 @@
+name: Real Neural Benchmark
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/neural-benchmark.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            mode: cpu
+          - os: macos-15
+            mode: auto
+          - os: windows-2022
+            mode: cpu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download and verify official GGUF
+        run: python tools/neural_benchmark.py download
+      - name: Configure
+        run: cmake -S . -B build -DNEXUS_ENABLE_LLAMA=ON -DNEXUS_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --target nexus_gguf_qualification --parallel 2
+      - name: Execute actual model
+        run: python tools/neural_benchmark.py run ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: neural-benchmark-${{ matrix.os }}-${{ matrix.mode }}
+          path: benchmark-report.txt
+          if-no-files-found: warn
