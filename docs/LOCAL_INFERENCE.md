@@ -1,0 +1,2 @@
+# v0.2 local inference foundation
+The local adapter contract, file preflight and asynchronous dispatch are implemented. No trained model or concrete runtime is bundled yet; this is not functional neural inference. Next: integrate a licensed runtime and model, validate model format and outputs, then add a bounded worker queue and UI lifecycle. Never call these methods from the audio callback. std::async futures can block on destruction; retain them on a non-realtime control thread. File preflight is not model-format validation. No network or telemetry is used.
