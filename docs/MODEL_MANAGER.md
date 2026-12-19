@@ -1,0 +1,2 @@
+# v0.2.2 Neural Model Manager
+Control-thread registry for local external GGUF files, canonical path deduplication, file size reporting, assignment to all 16 specialists or nexus, and removal without deleting user files. Header preflight is not full GGUF validation; the runtime must load and validate the model before inference. File size is not RAM usage. Registry is in-memory only, not connected to the plugin UI or inference routing yet. The fixture tests are not trained-model inference tests. No GPU or model download is added.
