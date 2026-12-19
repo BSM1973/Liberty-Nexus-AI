@@ -26,17 +26,20 @@ unsigned long long peakBytes(){
 #endif
 }
 int main(int argc,char** argv){
+ std::cout << std::unitbuf;
  if(argc!=3)return 2;
  std::string mode=argv[2];if(mode!="cpu"&&mode!="auto")return 2;
  try{
  auto cancel=std::make_shared<std::atomic_bool>(false);
  size_t tokens=0;double first=0;Clock::time_point start;
  auto model=nexus::makeGgufModel(cancel,[&](std::string_view){if(++tokens==1)first=seconds(start);},mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic);
+ std::cout<<"LOAD_START\n";
  auto t=Clock::now();model->load(std::filesystem::u8path(argv[1]));
  std::cout<<"mode="<<mode<<" gpu_supported="<<nexus::gpuOffloadAvailable()<<" load_s="<<seconds(t)<<"\n";
  const std::array<std::pair<const char*,const char*>,4> prompts{{
  {"composer","Propose four diatonic chords in C major."},{"arranger","Suggest an eight bar rock arrangement."},{"mix","Explain bass and kick masking."},{"mentor","Explain MIDI velocity in French."}}};
  for(int round=0;round<3;++round)for(auto [agent,prompt]:prompts){
+ std::cout<<"GENERATION_START round="<<round<<" agent="<<agent<<"\n";
  tokens=0;first=0;start=Clock::now();auto output=model->infer(prompt,agent);auto elapsed=seconds(start);
  if(output.empty()||!tokens)throw std::runtime_error("Empty inference");
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";

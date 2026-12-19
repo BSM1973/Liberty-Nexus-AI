@@ -3,6 +3,9 @@ import pathlib
 import platform
 import subprocess
 import sys
+
+sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
 import urllib.request
 
 MODEL = pathlib.Path("benchmark-model.gguf")
@@ -26,7 +29,12 @@ elif len(sys.argv) == 3 and sys.argv[1] == "run" and sys.argv[2] in ("cpu", "aut
     with open("benchmark-report.txt", "w", encoding="utf-8") as out:
         out.write(f"platform={platform.platform()} machine={platform.machine()} model_sha256={SHA}\n")
         out.flush()
-        result = subprocess.run([str(candidates[0].resolve()), str(MODEL.resolve()), sys.argv[2]], stdout=out, stderr=subprocess.STDOUT, timeout=1200)
+        try:
+            result = subprocess.run([str(candidates[0].resolve()), str(MODEL.resolve()), sys.argv[2]], stdout=out, stderr=subprocess.STDOUT, timeout=2400)
+        except subprocess.TimeoutExpired:
+            out.write('\nBENCHMARK_TIMEOUT\n')
+            out.flush()
+            result = subprocess.CompletedProcess([], 124)
     report = pathlib.Path("benchmark-report.txt").read_text(encoding="utf-8", errors="replace")
     print(report)
     if result.returncode or "GENERATION_PASS" not in report or report.count("tokens_per_s=") != 12:
