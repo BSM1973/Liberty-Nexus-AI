@@ -1,0 +1,2 @@
+# v0.2.3
+Native model import, assignment, removal, local XML persistence and background CPU inference in plugin builds with llama enabled. No trained model bundled. Editor destruction joins the worker and can block the UI until inference completes; cancellation and processor-owned lifecycle are next priorities. Settings are shared per user and concurrent editors may overwrite changes. File size is not RAM usage. Physical UI and real model tests remain pending.

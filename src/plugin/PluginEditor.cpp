@@ -1,73 +1,92 @@
 #include "PluginEditor.h"
 #include "nexus/AgentRegistry.h"
-NexusEditor::NexusEditor(NexusProcessor& processor) : juce::AudioProcessorEditor(processor) {
-    setSize(1100, 710);
-    setResizable(true, true);
-    setResizeLimits(720, 540, 2000, 1300);
-    title_.setText("LIBERTY  NEXUS  AI", juce::dontSendNotification);
-    title_.setFont(juce::Font(juce::FontOptions(30.f, juce::Font::bold)));
-    title_.setColour(juce::Label::textColourId, juce::Colours::white);
-    addAndMakeVisible(title_);
-    subtitle_.setText("UNIVERSAL NEURAL INTELLIGENCE  /  v0.1.1", juce::dontSendNotification);
-    subtitle_.setColour(juce::Label::textColourId, juce::Colour(0xff6bcfff));
-    addAndMakeVisible(subtitle_);
-    language_.addItem("Français", 1); language_.addItem("English", 2);
-    language_.setSelectedId(1); addAndMakeVisible(language_);
-    neuralCore_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff13314c));
-    neuralCore_.setColour(juce::TextButton::textColourOffId, juce::Colour(0xff8be8ff));
-    neuralCore_.setEnabled(false); addAndMakeVisible(neuralCore_);
-    instruction_.setMultiLine(true);
-    instruction_.setTextToShowWhenEmpty("Décris ton objectif musical…", juce::Colour(0xff7188a4));
-    addAndMakeVisible(instruction_);
-    execute_.onClick = [this] {
-        state_.setText(language_.getSelectedId() == 1
-            ? "Aucun modèle IA connecté. Exécution indisponible en v0.1."
-            : "No AI model connected. Execution unavailable in v0.1.", juce::dontSendNotification);
+#ifdef NEXUS_HAS_LLAMA
+#include "nexus/GgufModel.h"
+#endif
+namespace {
+juce::String str(std::string_view s){return juce::String::fromUTF8(s.data(),static_cast<int>(s.size()));}
+std::filesystem::path pathOf(const juce::File& f){return std::filesystem::u8path(f.getFullPathName().toStdString());}
+juce::String pathText(const std::filesystem::path& p){auto u=p.u8string();return juce::String::fromUTF8(reinterpret_cast<const char*>(u.data()),static_cast<int>(u.size()));}
+std::string agentId(int i){if(i==1)return "nexus";if(i>=2 && i<=17)return std::string(nexus::AgentRegistry::all()[static_cast<size_t>(i-2)].id);return {};}
+juce::File settings(){return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("NexusAI").getChildFile("models.xml");}
+}
+NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
+    for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&instruction_,&output_})addAndMakeVisible(c);
+    title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
+    title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
+    subtitle_.setText("NEURAL MODEL CONTROL CENTER / v0.2.3",juce::dontSendNotification);
+    subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
+    language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
+    agents_.addItem("NEXUS CENTRAL AI",1);
+    int i=2;for(auto a:nexus::AgentRegistry::all())agents_.addItem(str(a.displayName),i++);
+    agents_.setSelectedId(1);
+    instruction_.setMultiLine(true);output_.setMultiLine(true);output_.setReadOnly(true);
+    for(auto* b:{&import_,&assign_,&remove_,&execute_})b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff193b55));
+    language_.onChange=[this]{translate();refresh();};
+    agents_.onChange=[this]{refresh();};models_.onChange=[this]{refresh();};
+    import_.onClick=[this]{
+        chooser_=std::make_unique<juce::FileChooser>("GGUF",juce::File{},"*.gguf");
+        chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<NexusEditor>(this)](const juce::FileChooser& fc){
+            if(!safe||fc.getResult()==juce::File{})return;
+            try{auto m=safe->manager_.importModel(pathOf(fc.getResult()));safe->refresh();for(size_t j=0;j<safe->entries_.size();++j)if(safe->entries_[j].id==m.id)safe->models_.setSelectedId(static_cast<int>(j+1));safe->persist();}
+            catch(const std::exception& e){safe->state_.setText(str(e.what()),juce::dontSendNotification);}
+        });
     };
-    addAndMakeVisible(execute_);
-    state_.setColour(juce::Label::textColourId, juce::Colour(0xffddbc7b));
-    state_.setText("Architecture initiale — IA non connectées", juce::dontSendNotification);
-    addAndMakeVisible(state_);
-    for (const auto& a : nexus::AgentRegistry::all()) {
-        auto* label = new juce::Label();
-        label->setText(juce::String::fromUTF8(a.displayName.data(), static_cast<int>(a.displayName.size())) + "  ·  OFFLINE", juce::dontSendNotification);
-        label->setColour(juce::Label::textColourId, juce::Colour(0xff94b9d1));
-        label->setFont(juce::Font(juce::FontOptions(13.f)));
-        addAndMakeVisible(label); agents_.add(label);
-    }
+    assign_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.assign(agentId(agents_.getSelectedId()),entries_[static_cast<size_t>(n-1)].id);persist();refresh();}};
+    remove_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.remove(entries_[static_cast<size_t>(n-1)].id);persist();refresh();}};
+    execute_.onClick=[this]{run();};
+    restore();translate();refresh();
+    setResizable(true,true);setResizeLimits(720,540,2000,1300);setSize(1100,710);
 }
-void NexusEditor::paint(juce::Graphics& g) {
-    g.fillAll(juce::Colour(0xff090f1c));
-    auto bounds = getLocalBounds().toFloat();
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff15263e), bounds.getCentreX(), 0.f,
-                                           juce::Colour(0xff080c16), bounds.getCentreX(), bounds.getBottom(), false));
-    g.fillRoundedRectangle(bounds.reduced(8.f), 15.f);
-    auto cx = (float)getWidth()*0.5f, cy = (float)getHeight()*0.37f;
-    for (int r : {75, 110, 150}) {
-        g.setColour(juce::Colour(0xff2476a2).withAlpha(0.35f));
-        g.drawEllipse(cx-r, cy-r, (float)r*2, (float)r*2, 1.f);
-    }
-    g.setColour(juce::Colour(0xff38cfff).withAlpha(0.18f));
-    g.fillEllipse(cx-69, cy-69, 138.f, 138.f);
-    g.setColour(juce::Colour(0xff72dbff));
-    g.drawEllipse(cx-69, cy-69, 138.f, 138.f, 2.f);
+NexusEditor::~NexusEditor(){if(worker_.joinable())worker_.join();}
+void NexusEditor::translate(){
+    bool fr=language_.getSelectedId()==1;
+    import_.setButtonText(fr?"Importer GGUF":"Import GGUF");assign_.setButtonText(fr?"Attribuer":"Assign");remove_.setButtonText(fr?"Retirer":"Remove");execute_.setButtonText(fr?"Exécuter":"Run");
+    instruction_.setTextToShowWhenEmpty(fr?"Décris ton objectif musical…":"Describe your musical goal…",juce::Colour(0xff8ba3bb));
 }
-void NexusEditor::resized() {
-    auto area = getLocalBounds().reduced(22);
-    title_.setBounds(area.removeFromTop(46).removeFromLeft(480));
-    subtitle_.setBounds(24, 64, getWidth()-260, 24);
-    language_.setBounds(getWidth()-164, 23, 140, 30);
-    neuralCore_.setBounds(getWidth()/2-85, (int)(getHeight()*0.37)-22, 170, 44);
-    const int gap = 8, sideW = juce::jlimit(170, 255, getWidth()/4);
-    int h = juce::jmax(22, (getHeight()-146 - (int)((agents_.size()-1)*gap))/agents_.size());
-    int y = 116;
-    for (int i=0; i<agents_.size(); ++i) {
-        bool left = i < 8;
-        int row = left ? i : i-8;
-        agents_[i]->setBounds(left ? 26 : getWidth()-sideW-26, y + row*(h+gap), sideW, h);
-    }
-    instruction_.setBounds(getWidth()/2-juce::jmin(300, getWidth()/3), getHeight()-139,
-                            juce::jmin(600, (getWidth()*2)/3), 62);
-    execute_.setBounds(getWidth()/2-85, getHeight()-65, 170, 31);
-    state_.setBounds(24, getHeight()-34, getWidth()/2-112, 23);
+void NexusEditor::refresh(){
+    auto old=models_.getSelectedId();std::string selected;if(old>0&&old<=static_cast<int>(entries_.size()))selected=entries_[static_cast<size_t>(old-1)].id;
+    entries_=manager_.models();models_.clear(juce::dontSendNotification);
+    int i=1,chosen=0;for(auto& m:entries_){models_.addItem(pathText(m.path.filename()),i);if(m.id==selected)chosen=i;++i;}
+    models_.setSelectedId(chosen?chosen:(entries_.empty()?0:1),juce::dontSendNotification);
+    auto a=manager_.assigned(agentId(agents_.getSelectedId()));bool fr=language_.getSelectedId()==1;
+    details_.setText(a?pathText(a->path.filename())+" / "+juce::String(static_cast<double>(a->bytes)/1048576.0,1)+" MiB":(fr?"Aucun modèle attribué":"No model assigned"),juce::dontSendNotification);
+    import_.setEnabled(!busy_);assign_.setEnabled(!busy_&&!entries_.empty());remove_.setEnabled(!busy_&&!entries_.empty());execute_.setEnabled(!busy_&&a.has_value());
+}
+void NexusEditor::persist(){
+    juce::XmlElement root("NexusModels");
+    for(auto& m:manager_.models()){auto* x=root.createNewChildElement("Model");x->setAttribute("path",pathText(m.path));}
+    for(int i=1;i<=17;++i)if(auto m=manager_.assigned(agentId(i))){auto* x=root.createNewChildElement("Assignment");x->setAttribute("agent",str(agentId(i)));x->setAttribute("path",pathText(m->path));}
+    auto f=settings();if(!f.getParentDirectory().createDirectory().wasOk()||!root.writeTo(f))state_.setText("Erreur / Settings write failed",juce::dontSendNotification);
+}
+void NexusEditor::restore(){
+    auto root=juce::XmlDocument::parse(settings());if(!root||!root->hasTagName("NexusModels"))return;
+    for(auto* x:root->getChildIterator())if(x->hasTagName("Model"))try{manager_.importModel(pathOf(juce::File(x->getStringAttribute("path"))));}catch(...){}
+    for(auto* x:root->getChildIterator())if(x->hasTagName("Assignment"))try{auto m=manager_.importModel(pathOf(juce::File(x->getStringAttribute("path"))));manager_.assign(x->getStringAttribute("agent").toStdString(),m.id);}catch(...){}
+}
+void NexusEditor::run(){
+    if(busy_)return;
+    auto id=agentId(agents_.getSelectedId());auto m=manager_.assigned(id);auto prompt=instruction_.getText().toStdString();if(!m||prompt.empty())return;
+#ifdef NEXUS_HAS_LLAMA
+    if(worker_.joinable())worker_.join();
+    busy_=true;refresh();state_.setText("Inférence locale / Local inference…",juce::dontSendNotification);
+    auto safe=juce::Component::SafePointer<NexusEditor>(this);
+    worker_=std::jthread([safe,path=m->path,id,prompt]{
+        std::string result;try{nexus::LocalInference backend(nexus::makeGgufModel());backend.load(path);result=backend.execute(prompt,id);}catch(const std::exception& e){result=e.what();}
+        juce::MessageManager::callAsync([safe,result]{if(safe){safe->output_.setText(str(result));safe->busy_=false;safe->state_.setText("Terminé / Finished",juce::dontSendNotification);safe->refresh();}});
+    });
+#else
+    state_.setText("Runtime GGUF indisponible / unavailable",juce::dontSendNotification);
+#endif
+}
+void NexusEditor::paint(juce::Graphics& g){
+    g.fillAll(juce::Colour(0xff090f1c));auto b=getLocalBounds().toFloat();
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff1a2947),0,0,juce::Colour(0xff090f1c),b.getRight(),b.getBottom(),false));g.fillRoundedRectangle(b.reduced(8),16);
+    g.setColour(juce::Colour(0xff315f83));g.drawRoundedRectangle(b.reduced(12),14,1);
+}
+void NexusEditor::resized(){
+    auto r=getLocalBounds().reduced(24);auto top=r.removeFromTop(44);language_.setBounds(top.removeFromRight(140));title_.setBounds(top);subtitle_.setBounds(r.removeFromTop(28));r.removeFromTop(12);
+    auto row=r.removeFromTop(34);agents_.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(3));models_.setBounds(row.reduced(3));
+    row=r.removeFromTop(38);int w=row.getWidth()/3;import_.setBounds(row.removeFromLeft(w).reduced(3));assign_.setBounds(row.removeFromLeft(w).reduced(3));remove_.setBounds(row.reduced(3));details_.setBounds(r.removeFromTop(28));
+    state_.setBounds(r.removeFromBottom(28));execute_.setBounds(r.removeFromBottom(38).reduced(3));instruction_.setBounds(r.removeFromTop(r.getHeight()/3).reduced(3));output_.setBounds(r.reduced(3));
 }

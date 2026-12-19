@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure plugin
-        run: cmake -S . -B build -DNEXUS_BUILD_TESTS=OFF -DNEXUS_BUILD_PLUGIN=ON -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DNEXUS_BUILD_TESTS=OFF -DNEXUS_BUILD_PLUGIN=ON -DNEXUS_ENABLE_LLAMA=ON -DCMAKE_BUILD_TYPE=Release
       - name: Build plugin
         run: cmake --build build --config Release --parallel
   inference:
