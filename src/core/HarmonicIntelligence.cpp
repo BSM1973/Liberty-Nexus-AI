@@ -75,6 +75,10 @@ std::string rootDegree(int root,const TonalCandidate& key){
 }
 struct Event {std::int64_t tick;int pitch,delta;};
 }
+bool isRecognizedChordMask(unsigned mask) noexcept {
+    for(int root=0;root<12;++root)for(auto shape:shapes)if(mask==rotate(shape.mask,root))return true;
+    return false;
+}
 HarmonicAnalysis analyzeHarmony(std::span<const MusicalNote> notes,int ppq){
     if(ppq<1||ppq>32767||notes.size()>4096)throw std::invalid_argument("Invalid harmonic input");
     HarmonicAnalysis out;Evidence global;std::map<std::int64_t,Evidence> windows;

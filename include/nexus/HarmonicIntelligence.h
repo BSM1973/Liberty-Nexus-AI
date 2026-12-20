@@ -35,6 +35,7 @@ struct HarmonicAnalysis {
     std::vector<TonalShift> possibleShifts;
     bool chordLimitReached=false;
 };
+bool isRecognizedChordMask(unsigned mask) noexcept;
 HarmonicAnalysis analyzeHarmony(std::span<const MusicalNote> notes,int ppq);
 std::string harmonicSummary(const HarmonicAnalysis&);
 }

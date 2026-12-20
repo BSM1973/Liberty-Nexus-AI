@@ -10,6 +10,7 @@ on:
       - 'src/core/ResourceCache.cpp'
       - 'src/core/MusicalIntelligence.cpp'
       - 'src/core/HarmonicIntelligence.cpp'
+      - 'src/core/MelodicIntelligence.cpp'
       - 'include/nexus/**'
       - 'CMakeLists.txt'
   workflow_dispatch:

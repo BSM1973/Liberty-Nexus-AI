@@ -1,5 +1,6 @@
 #pragma once
 #include "nexus/HarmonicIntelligence.h"
+#include "nexus/MelodicIntelligence.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,7 @@ struct MusicalContext {
     std::vector<std::string> compatibleScales;
     std::vector<ChordObservation> chords;
     HarmonicAnalysis harmony;
+    MelodicAnalysis melody;
 };
 MusicalContext analyzeMusic(std::span<const MusicalNote> notes,int ppq);
 std::string musicalSummary(const MusicalContext& context);

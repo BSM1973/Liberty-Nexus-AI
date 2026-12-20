@@ -85,6 +85,7 @@ MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq){
         if((used&~rotate(minor,root))==0)out.compatibleScales.push_back(std::string(names[root])+" natural minor");
     }
     out.harmony=analyzeHarmony(notes,ppq);
+    out.melody=analyzeMelody(notes,ppq);
     return out;
 }
 std::string musicalSummary(const MusicalContext& c){
@@ -102,7 +103,7 @@ std::string musicalSummary(const MusicalContext& c){
     if(c.chords.empty())s<<" none";
     for(std::size_t i=0;i<std::min<std::size_t>(8,c.chords.size());++i)s<<" "<<c.chords[i].tick<<":"<<c.chords[i].name<<";";
     if(c.chords.size()>8)s<<" (additional observations omitted)";
-    s<<harmonicSummary(c.harmony);
+    s<<harmonicSummary(c.harmony)<<melodicSummary(c.melody);
     return s.str();
 }
 std::string musicalPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){
