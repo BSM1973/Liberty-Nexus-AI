@@ -27,12 +27,15 @@ unsigned long long peakBytes(){
 }
 int main(int argc,char** argv){
  std::cout << std::unitbuf;
- if(argc!=3)return 2;
+ if(argc!=3&&argc!=4)return 2;
+ const bool shortRun=argc==4&&std::string_view(argv[3])=="ci-short";
+ if(argc==4&&!shortRun)return 2;
  std::string mode=argv[2];if(mode!="cpu"&&mode!="auto")return 2;
  try{
  auto cancel=std::make_shared<std::atomic_bool>(false);
  size_t tokens=0;double first=0;Clock::time_point start;
- auto model=nexus::makeGgufModel(cancel,[&](std::string_view){if(++tokens==1)first=seconds(start);},mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic);
+ auto model=nexus::makeGgufModel(cancel,[&](std::string_view){if(++tokens==1)first=seconds(start);},mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic,shortRun?16:256);
+ std::cout<<"profile="<<(shortRun?"ci-short":"full")<<" max_tokens="<<(shortRun?16:256)<<"\n";
  std::cout<<"LOAD_START\n";
  auto t=Clock::now();model->load(std::filesystem::u8path(argv[1]));
  std::cout<<"mode="<<mode<<" gpu_supported="<<nexus::gpuOffloadAvailable()<<" load_s="<<seconds(t)<<"\n";

@@ -12,11 +12,13 @@ Runtime& runtime(){ static Runtime r; return r; }
 class GgufModel final : public LocalModel {
     std::shared_ptr<llama_model> model_;
     ComputeMode mode_;
+    int maxTokens_;
+    bool gpuLoaded_=false;
     std::shared_ptr<std::atomic_bool> cancelled_;
     std::function<void(std::string_view)> progress_;
     void check() const { if(cancelled_ && cancelled_->load()) throw std::runtime_error("Génération annulée."); }
 public:
-    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode):mode_(mode),cancelled_(std::move(c)),progress_(std::move(p)){}
+    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens):mode_(mode),maxTokens_(std::clamp(maxTokens,1,256)),cancelled_(std::move(c)),progress_(std::move(p)){}
     ~GgufModel() override = default;
     void load(const std::filesystem::path& path) override {
         check();
@@ -37,9 +39,9 @@ public:
             return std::shared_ptr<llama_model>(next,llama_model_free);
         }));};
         if(gpu){
-            try{model_=load(gpuCache);}
-            catch(const std::exception&){check();params.n_gpu_layers=0;model_=load(cpuCache);}
-        }else model_=load(cpuCache);
+            try{model_=load(gpuCache);gpuLoaded_=true;}
+            catch(const std::exception&){check();params.n_gpu_layers=0;model_=load(cpuCache);gpuLoaded_=false;}
+        }else {model_=load(cpuCache);gpuLoaded_=false;}
     }
     std::string infer(std::string_view prompt, std::string_view agent) override {
         check();
@@ -52,6 +54,7 @@ public:
         if(n<=0 || n>1536) throw std::runtime_error("Contexte invalide ou trop long.");
         tokens.resize(static_cast<size_t>(n));
         auto cp = llama_context_default_params();
+        cp.offload_kqv=gpuLoaded_;
         cp.n_ctx=2048; cp.n_batch=2048; cp.n_threads=4; cp.n_threads_batch=4;
         std::unique_ptr<llama_context,decltype(&llama_free)> ctx(llama_init_from_model(model_.get(),cp),llama_free);
         if(!ctx) throw std::runtime_error("Création du contexte impossible.");
@@ -60,7 +63,7 @@ public:
         check();
         if(llama_decode(ctx.get(),llama_batch_get_one(tokens.data(),n))!=0) throw std::runtime_error("Décodage initial impossible.");
         std::string output;
-        for(int i=0;i<256;++i){
+        for(int i=0;i<maxTokens_;++i){
             check();
             auto token=llama_sampler_sample(sampler.get(),ctx.get(),-1);
             if(llama_vocab_is_eog(vocab,token)) break;
@@ -77,5 +80,5 @@ public:
 };
 }
 bool gpuOffloadAvailable(){ (void)runtime(); return llama_supports_gpu_offload(); }
-std::unique_ptr<LocalModel> makeGgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode){ return std::make_unique<GgufModel>(std::move(c),std::move(p),mode); }
+std::unique_ptr<LocalModel> makeGgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens){ return std::make_unique<GgufModel>(std::move(c),std::move(p),mode,maxTokens); }
 }

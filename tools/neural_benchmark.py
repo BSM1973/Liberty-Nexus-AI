@@ -30,7 +30,7 @@ elif len(sys.argv) == 3 and sys.argv[1] == "run" and sys.argv[2] in ("cpu", "aut
         out.write(f"platform={platform.platform()} machine={platform.machine()} model_sha256={SHA}\n")
         out.flush()
         try:
-            result = subprocess.run([str(candidates[0].resolve()), str(MODEL.resolve()), sys.argv[2]], stdout=out, stderr=subprocess.STDOUT, timeout=2400)
+            result = subprocess.run([str(candidates[0].resolve()), str(MODEL.resolve()), sys.argv[2], 'ci-short'], stdout=out, stderr=subprocess.STDOUT, timeout=2400)
         except subprocess.TimeoutExpired:
             out.write('\nBENCHMARK_TIMEOUT\n')
             out.flush()

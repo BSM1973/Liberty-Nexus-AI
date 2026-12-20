@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/neural-benchmark.yml'
+      - 'tools/neural_benchmark.py'
+      - 'tests/gguf_qualification.cpp'
+      - 'src/core/GgufModel.cpp'
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,7 +35,7 @@ jobs:
         run: cmake -S . -B build -DNEXUS_ENABLE_LLAMA=ON -DNEXUS_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --target nexus_gguf_qualification --parallel 2
-      - name: Execute actual model
+      - name: Execute actual model (short CI profile)
         run: python tools/neural_benchmark.py run ${{ matrix.mode }}
       - uses: actions/upload-artifact@v4
         if: always()

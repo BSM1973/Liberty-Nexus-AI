@@ -1,0 +1,2 @@
+# v0.2.8.3
+Hosted macOS measured 0.45 CPU and 0.18 Metal tokens/s in prior partial runs. CI now runs all 12 prompts per mode with a 16-token cap, explicitly labeled ci-short. Full local profile remains 256 tokens and 12 prompts. Short CI is an execution smoke benchmark, not full performance or musical quality acceptance. CPU mode disables KV offload. No speed improvement claimed until measured. Full physical qualification remains mandatory before final lock.
