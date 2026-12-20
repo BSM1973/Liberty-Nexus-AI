@@ -19,13 +19,14 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
         throw std::runtime_error("MIDI: format 0/1 PPQ requis.");
     std::vector<nexus::MusicalNote> notes;
     std::vector<nexus::MeterSignature> meters;
+    std::vector<nexus::ExpressionEvent> expression;
     for(int t=0;t<midi.getNumTracks();++t){
         std::array<std::optional<nexus::MusicalNote>,16*128> active{};
         std::array<int,16> programs{};programs.fill(-1);
         const auto* track=midi.getTrack(t);
         for(int i=0;i<track->getNumEvents();++i){
             const auto& message=track->getEventPointer(i)->message;
-            if(!message.isNoteOn()&&!message.isNoteOff()&&!message.isTimeSignatureMetaEvent()&&!message.isProgramChange())continue;
+            if(!message.isNoteOn()&&!message.isNoteOff()&&!message.isTimeSignatureMetaEvent()&&!message.isProgramChange()&&!message.isController()&&!message.isPitchWheel()&&!message.isChannelPressure()&&!message.isAftertouch())continue;
             const auto tick=message.getTimeStamp();
             if(!std::isfinite(tick)||tick<0||tick>10000000||std::floor(tick)!=tick)
                 throw std::runtime_error("MIDI: position hors limites.");
@@ -35,6 +36,15 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
                 meters.push_back({static_cast<std::int64_t>(tick),numerator,denominator});continue;
             }
             if(message.isProgramChange()){programs[static_cast<std::size_t>(message.getChannel()-1)]=message.getProgramChangeNumber();continue;}
+            if(message.isController()||message.isPitchWheel()||message.isChannelPressure()||message.isAftertouch()){
+                if(expression.size()>=16384)throw std::runtime_error("MIDI: trop de contrôleurs expressifs.");
+                nexus::ExpressionEvent e{static_cast<std::int64_t>(tick),t,message.getChannel()};
+                if(message.isController()){e.kind=nexus::ExpressionEventKind::controlChange;e.number=message.getControllerNumber();e.value=message.getControllerValue();}
+                else if(message.isPitchWheel()){e.kind=nexus::ExpressionEventKind::pitchBend;e.value=message.getPitchWheelValue();}
+                else if(message.isChannelPressure()){e.kind=nexus::ExpressionEventKind::channelPressure;e.value=message.getChannelPressureValue();}
+                else{e.kind=nexus::ExpressionEventKind::polyPressure;e.number=message.getNoteNumber();e.value=message.getAfterTouchValue();}
+                expression.push_back(e);continue;
+            }
             auto& note=active[static_cast<std::size_t>((message.getChannel()-1)*128+message.getNoteNumber())];
             if(message.isNoteOn()){
                 if(note)throw std::runtime_error("MIDI: notes identiques superposées.");
@@ -48,7 +58,7 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
         for(const auto& note:active)if(note)throw std::runtime_error("MIDI: note sans fin.");
     }
     if(notes.empty())throw std::runtime_error("MIDI: aucune note.");
-    return nexus::analyzeMusic(notes,midi.getTimeFormat(),meters);
+    return nexus::analyzeMusic(notes,midi.getTimeFormat(),meters,expression);
 }
 juce::File settings(){return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("NexusAI").getChildFile("models.xml");}
 }
@@ -56,7 +66,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("ADVANCED ORCHESTRATION ENGINE / v0.3.5",juce::dontSendNotification);
+    subtitle_.setText("ADVANCED EXPRESSION ENGINE / v0.3.6",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);

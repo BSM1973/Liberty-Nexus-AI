@@ -49,12 +49,13 @@ std::string_view focus(std::string_view id){
     throw std::invalid_argument("Domaine inconnu.");
 }
 }
-MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq,std::span<const MeterSignature> meters){
+MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq,std::span<const MeterSignature> meters,std::span<const ExpressionEvent> events){
     if(ppq<1||ppq>32767||input.size()>4096)throw std::invalid_argument("Contexte MIDI hors limites.");
     MusicalContext out;out.ppq=ppq;
     out.rhythm=analyzeRhythm(input,ppq,meters);
     out.arrangement=analyzeArrangement(input,ppq);
     out.orchestration=analyzeOrchestration(input,ppq);
+    out.expression=analyzeExpression(input,ppq,events,out.rhythm.subdivision);
     std::vector<MusicalNote> notes;
     for(auto n:input)if(n.channel!=10)notes.push_back(n);
     out.notes=notes.size();
@@ -96,7 +97,7 @@ MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq,std::span
 std::string musicalSummary(const MusicalContext& c){
     std::ostringstream s;s.imbue(std::locale::classic());
     s<<"MIDI note analysis (not audio): "<<c.notes<<" pitched notes";
-    if(!c.notes)return s.str()+rhythmicSummary(c.rhythm)+arrangementSummary(c.arrangement)+orchestrationSummary(c.orchestration);
+    if(!c.notes)return s.str()+rhythmicSummary(c.rhythm)+arrangementSummary(c.arrangement)+orchestrationSummary(c.orchestration)+expressionSummary(c.expression);
     s<<", "<<c.onsets<<" onset groups, "<<c.offQuarterOnsets<<" off quarter grid (not a syncopation estimate), pitch range MIDI "<<c.lowest<<"-"<<c.highest
      <<", duration "<<c.endTick<<" ticks at "<<c.ppq<<" PPQ.";
     if(c.monophonic)s<<" Monophonic intervals up/down/repeated: "<<c.ascending<<"/"<<c.descending<<"/"<<c.repeated<<".";
@@ -108,7 +109,7 @@ std::string musicalSummary(const MusicalContext& c){
     if(c.chords.empty())s<<" none";
     for(std::size_t i=0;i<std::min<std::size_t>(8,c.chords.size());++i)s<<" "<<c.chords[i].tick<<":"<<c.chords[i].name<<";";
     if(c.chords.size()>8)s<<" (additional observations omitted)";
-    s<<harmonicSummary(c.harmony)<<melodicSummary(c.melody)<<rhythmicSummary(c.rhythm)<<arrangementSummary(c.arrangement)<<orchestrationSummary(c.orchestration);
+    s<<harmonicSummary(c.harmony)<<melodicSummary(c.melody)<<rhythmicSummary(c.rhythm)<<arrangementSummary(c.arrangement)<<orchestrationSummary(c.orchestration)<<expressionSummary(c.expression);
     return s.str();
 }
 std::string musicalPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyNexusAI VERSION 0.3.5 LANGUAGES C CXX)
+project(LibertyNexusAI VERSION 0.3.6 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NEXUS_BUILD_TESTS "Build engine tests" ON)
@@ -10,6 +10,7 @@ add_library(nexus_core STATIC
     src/core/RhythmicIntelligence.cpp
     src/core/ArrangementIntelligence.cpp
     src/core/OrchestrationIntelligence.cpp
+    src/core/ExpressionIntelligence.cpp
     src/core/MusicalIntelligence.cpp
     src/core/AgentRegistry.cpp
     src/core/NeuralCoordinator.cpp
@@ -149,6 +150,14 @@ if(NEXUS_BUILD_TESTS)
         target_compile_options(nexus_orchestration_tests PRIVATE -UNDEBUG)
     endif()
     add_test(NAME nexus_orchestration_tests COMMAND nexus_orchestration_tests)
+    add_executable(nexus_expression_tests tests/expression_tests.cpp)
+    target_link_libraries(nexus_expression_tests PRIVATE nexus_core)
+    if(MSVC)
+        target_compile_options(nexus_expression_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(nexus_expression_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME nexus_expression_tests COMMAND nexus_expression_tests)
 endif()
 if(NEXUS_BUILD_PLUGIN)
     include(FetchContent)
