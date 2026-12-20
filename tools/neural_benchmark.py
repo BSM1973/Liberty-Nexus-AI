@@ -46,6 +46,7 @@ elif len(sys.argv) == 3 and sys.argv[1] == "run" and sys.argv[2] in ("cpu", "aut
             or "ARRANGEMENT_CONTEXT_GENERATION_PASS" not in report
             or "ORCHESTRATION_CONTEXT_GENERATION_PASS" not in report
             or "EXPRESSION_CONTEXT_GENERATION_PASS" not in report
+            or "STYLE_CONTEXT_GENERATION_PASS" not in report
             or report.count("tokens_per_s=") != 12):
         sys.exit(1)
 else:

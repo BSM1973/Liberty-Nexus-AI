@@ -54,7 +54,8 @@ int main(int argc,char** argv){
     {100,0,1,nexus::ExpressionEventKind::pitchBend,0,8192},
     {240,0,1,nexus::ExpressionEventKind::channelPressure,0,32},
     {360,0,1,nexus::ExpressionEventKind::polyPressure,64,50}}};
- const auto music=nexus::analyzeMusic(midi,480,meters,expression);
+ const std::array<nexus::TempoEvent,1> tempos{{{0,500000}}};
+ const auto music=nexus::analyzeMusic(midi,480,meters,expression,tempos);
  if(music.harmony.chords.empty()||music.harmony.chords[0].candidates.empty()||
     music.harmony.chords[0].candidates[0]!="Cmaj7/E")throw std::runtime_error("Harmonic context mismatch");
  if(music.melody.passingCandidates!=1||music.melody.stepResolutions!=1)
@@ -68,13 +69,26 @@ int main(int argc,char** argv){
  if(music.expression.controlEvents!=2||music.expression.pitchBendEvents!=1||
     music.expression.channelPressureEvents!=1||music.expression.polyPressureEvents!=1)
     throw std::runtime_error("Expression context mismatch");
+ if(music.style.minBpm!=120.0||!music.style.tempoKnownThroughout||music.style.sufficientMaterial||!music.style.candidates.empty())
+    throw std::runtime_error("Style context mismatch");
+ std::vector<nexus::MusicalNote> dance;
+ for(int beat=0;beat<12;++beat){
+    dance.push_back({36,100,beat*480,120,10,1});
+    dance.push_back({42,80,beat*480+240,120,10,1});
+ }
+ const auto styleMusic=nexus::analyzeMusic(dance,480,meters,{},tempos);
+ if(styleMusic.style.candidates.size()!=1||styleMusic.style.candidates[0].profile!="dance-like")
+    throw std::runtime_error("Style candidate mismatch");
  for(int round=0;round<3;++round)for(auto [agent,prompt]:prompts){
  std::cout<<"GENERATION_START round="<<round<<" agent="<<agent<<"\n";
  const bool contextual=round==0&&std::string_view(agent)=="orchestrator";
- const auto request=contextual?nexus::musicalPrompt(prompt,agent,music):std::string(prompt);
+ const bool styleContextual=round==0&&std::string_view(agent)=="arranger";
+ const auto request=contextual?nexus::musicalPrompt(prompt,agent,music):
+    styleContextual?nexus::musicalPrompt("Describe the observed style cues and their limitations.",agent,styleMusic):std::string(prompt);
  tokens=0;first=0;start=Clock::now();auto output=model->infer(request,agent);auto elapsed=seconds(start);
  if(output.empty()||!tokens)throw std::runtime_error("Empty inference");
  if(contextual)std::cout<<"MUSICAL_CONTEXT_GENERATION_PASS; HARMONIC_CONTEXT_GENERATION_PASS; MELODIC_CONTEXT_GENERATION_PASS; RHYTHMIC_CONTEXT_GENERATION_PASS; ARRANGEMENT_CONTEXT_GENERATION_PASS; ORCHESTRATION_CONTEXT_GENERATION_PASS; EXPRESSION_CONTEXT_GENERATION_PASS\n";
+ if(styleContextual)std::cout<<"STYLE_CONTEXT_GENERATION_PASS\n";
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}

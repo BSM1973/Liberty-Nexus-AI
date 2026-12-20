@@ -15,6 +15,7 @@ on:
       - 'src/core/ArrangementIntelligence.cpp'
       - 'src/core/OrchestrationIntelligence.cpp'
       - 'src/core/ExpressionIntelligence.cpp'
+      - 'src/core/StyleIntelligence.cpp'
       - 'include/nexus/**'
       - 'CMakeLists.txt'
   workflow_dispatch:

@@ -20,16 +20,23 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
     std::vector<nexus::MusicalNote> notes;
     std::vector<nexus::MeterSignature> meters;
     std::vector<nexus::ExpressionEvent> expression;
+    std::vector<nexus::TempoEvent> tempos;
     for(int t=0;t<midi.getNumTracks();++t){
         std::array<std::optional<nexus::MusicalNote>,16*128> active{};
         std::array<int,16> programs{};programs.fill(-1);
         const auto* track=midi.getTrack(t);
         for(int i=0;i<track->getNumEvents();++i){
             const auto& message=track->getEventPointer(i)->message;
-            if(!message.isNoteOn()&&!message.isNoteOff()&&!message.isTimeSignatureMetaEvent()&&!message.isProgramChange()&&!message.isController()&&!message.isPitchWheel()&&!message.isChannelPressure()&&!message.isAftertouch())continue;
+            if(!message.isNoteOn()&&!message.isNoteOff()&&!message.isTempoMetaEvent()&&!message.isTimeSignatureMetaEvent()&&!message.isProgramChange()&&!message.isController()&&!message.isPitchWheel()&&!message.isChannelPressure()&&!message.isAftertouch())continue;
             const auto tick=message.getTimeStamp();
             if(!std::isfinite(tick)||tick<0||tick>10000000||std::floor(tick)!=tick)
                 throw std::runtime_error("MIDI: position hors limites.");
+            if(message.isTempoMetaEvent()){
+                const auto us=message.getTempoSecondsPerQuarterNote()*1000000.0;
+                if(tempos.size()>=128||!std::isfinite(us)||us<0.5||us>16777215.5)
+                    throw std::runtime_error("MIDI: tempo invalide ou trop de tempos.");
+                tempos.push_back({static_cast<std::int64_t>(tick),static_cast<int>(std::llround(us))});continue;
+            }
             if(message.isTimeSignatureMetaEvent()){
                 int numerator=0,denominator=0;message.getTimeSignatureInfo(numerator,denominator);
                 if(meters.size()>=128)throw std::runtime_error("MIDI: trop de signatures rythmiques.");
@@ -58,7 +65,7 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
         for(const auto& note:active)if(note)throw std::runtime_error("MIDI: note sans fin.");
     }
     if(notes.empty())throw std::runtime_error("MIDI: aucune note.");
-    return nexus::analyzeMusic(notes,midi.getTimeFormat(),meters,expression);
+    return nexus::analyzeMusic(notes,midi.getTimeFormat(),meters,expression,tempos);
 }
 juce::File settings(){return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("NexusAI").getChildFile("models.xml");}
 }
@@ -66,7 +73,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("ADVANCED EXPRESSION ENGINE / v0.3.6",juce::dontSendNotification);
+    subtitle_.setText("ADVANCED STYLE ENGINE / v0.3.7",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
