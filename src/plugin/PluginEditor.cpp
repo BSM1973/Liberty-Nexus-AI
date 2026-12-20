@@ -15,7 +15,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL MODEL CONTROL CENTER / v0.2.6",juce::dontSendNotification);
+    subtitle_.setText("NEURAL MODEL CONTROL CENTER / v0.2.9",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -75,7 +75,7 @@ void NexusEditor::run(){
     busy_=true;refresh();state_.setText("Inférence locale / Local inference…",juce::dontSendNotification);
     auto safe=juce::Component::SafePointer<NexusEditor>(this);
     worker_=std::thread([safe,path=m->path,id,prompt,cancelled=cancelled_]{
-        std::string result;bool ok=false;try{auto lease=nexus::sharedScheduler().acquire(0,cancelled);nexus::LocalInference backend(nexus::makeGgufModel(cancelled,[safe](std::string_view partial){auto copy=std::string(partial);juce::MessageManager::callAsync([safe,copy]{if(safe)safe->output_.setText(str(copy));});}));backend.load(path);result=backend.execute(prompt,id);ok=true;}catch(const std::exception& e){result=e.what();}
+        std::string result;bool ok=false;try{auto lease=nexus::sharedScheduler().acquire(0,cancelled);nexus::LocalInference backend(nexus::makeGgufModel(cancelled,[safe](std::string_view partial){auto copy=std::string(partial);juce::MessageManager::callAsync([safe,copy]{if(safe)safe->output_.setText(str(copy));});}));backend.load(path);result=backend.execute(prompt,id);ok=true;}catch(const std::exception& e){result=e.what();}catch(...){result="Erreur inconnue du moteur neuronal.";}
         juce::MessageManager::callAsync([safe,result,ok,cancelled]{if(safe){safe->output_.setText(str(result));safe->busy_=false;safe->state_.setText(cancelled->load()?"Annulé / Cancelled":(ok?"Terminé / Finished":"Erreur / Error"),juce::dontSendNotification);safe->refresh();}});
     });
 #else

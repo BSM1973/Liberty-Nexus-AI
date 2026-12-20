@@ -16,11 +16,18 @@ class GgufModel final : public LocalModel {
     bool gpuLoaded_=false;
     std::shared_ptr<std::atomic_bool> cancelled_;
     std::function<void(std::string_view)> progress_;
+    static bool isCancelled(void* data) noexcept {
+        auto* flag=static_cast<std::atomic_bool*>(data);
+        return flag && flag->load();
+    }
     void check() const { if(cancelled_ && cancelled_->load()) throw std::runtime_error("Génération annulée."); }
 public:
     GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens):mode_(mode),maxTokens_(std::clamp(maxTokens,1,256)),cancelled_(std::move(c)),progress_(std::move(p)){}
     ~GgufModel() override = default;
     void load(const std::filesystem::path& path) override {
+        // A failed reload must not leave the previous model available or pin its cache slot.
+        model_.reset();
+        gpuLoaded_=false;
         check();
         std::ifstream in(path, std::ios::binary);
         char magic[4]{};
@@ -32,16 +39,21 @@ public:
         auto params = llama_model_default_params();
         const bool gpu=mode_==ComputeMode::automatic && llama_supports_gpu_offload();
         params.n_gpu_layers = gpu ? 999 : 0;
+        params.progress_callback=[](float,void* data){return !isCancelled(data);};
+        params.progress_callback_user_data=cancelled_.get();
         auto utf8 = path.u8string();
         auto load=[&](ResourceCache& cache){return std::static_pointer_cast<llama_model>(cache.acquire(path,[&]()->ResourceCache::Resource{
             auto* next=llama_model_load_from_file(reinterpret_cast<const char*>(utf8.c_str()),params);
-            if(!next)throw std::runtime_error("Chargement GGUF impossible.");
-            return std::shared_ptr<llama_model>(next,llama_model_free);
+            if(!next){check();throw std::runtime_error("Chargement GGUF impossible.");}
+            auto result=std::shared_ptr<llama_model>(next,llama_model_free);
+            check();
+            return result;
         }));};
         if(gpu){
             try{model_=load(gpuCache);gpuLoaded_=true;}
             catch(const std::exception&){check();params.n_gpu_layers=0;model_=load(cpuCache);gpuLoaded_=false;}
         }else {model_=load(cpuCache);gpuLoaded_=false;}
+        if(isCancelled(cancelled_.get())){model_.reset();gpuLoaded_=false;check();}
     }
     std::string infer(std::string_view prompt, std::string_view agent) override {
         check();
@@ -55,13 +67,17 @@ public:
         tokens.resize(static_cast<size_t>(n));
         auto cp = llama_context_default_params();
         cp.offload_kqv=gpuLoaded_;
+        cp.abort_callback=isCancelled;
+        cp.abort_callback_data=cancelled_.get();
         cp.n_ctx=2048; cp.n_batch=2048; cp.n_threads=4; cp.n_threads_batch=4;
         std::unique_ptr<llama_context,decltype(&llama_free)> ctx(llama_init_from_model(model_.get(),cp),llama_free);
         if(!ctx) throw std::runtime_error("Création du contexte impossible.");
         std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)> sampler(llama_sampler_init_greedy(),llama_sampler_free);
         if(!sampler) throw std::runtime_error("Échantillonneur indisponible.");
         check();
-        if(llama_decode(ctx.get(),llama_batch_get_one(tokens.data(),n))!=0) throw std::runtime_error("Décodage initial impossible.");
+        const auto initial=llama_decode(ctx.get(),llama_batch_get_one(tokens.data(),n));
+        check();
+        if(initial!=0) throw std::runtime_error("Décodage initial impossible.");
         std::string output;
         for(int i=0;i<maxTokens_;++i){
             check();
@@ -72,8 +88,14 @@ public:
             if(len<0) throw std::runtime_error("Token trop long.");
             output.append(piece,static_cast<size_t>(len));
             if(progress_) progress_(output);
-            if(llama_decode(ctx.get(),llama_batch_get_one(&token,1))!=0) throw std::runtime_error("Décodage impossible.");
+            check();
+            if(i+1<maxTokens_){
+                const auto decoded=llama_decode(ctx.get(),llama_batch_get_one(&token,1));
+                check();
+                if(decoded!=0) throw std::runtime_error("Décodage impossible.");
+            }
         }
+        check();
         if(output.empty()) throw std::runtime_error("Réponse vide.");
         return output;
     }

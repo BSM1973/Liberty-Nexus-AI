@@ -49,6 +49,17 @@ int main(int argc,char** argv){
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}
  if(!rejected)throw std::runtime_error("Cancellation failed");
- std::cout<<"PRE_CANCEL_PASS; GENERATION_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
+ auto mid=std::make_shared<std::atomic_bool>(false);
+ size_t midTokens=0;
+ auto interruptible=nexus::makeGgufModel(mid,[&](std::string_view){++midTokens;mid->store(true);},mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic,16);
+ interruptible->load(std::filesystem::u8path(argv[1]));
+ rejected=false;try{interruptible->infer("Suggest three chords in C major.","composer");}catch(const std::exception&){rejected=true;}
+ if(!rejected||midTokens!=1)throw std::runtime_error("Mid-generation cancellation failed");
+ mid->store(false);
+ rejected=false;try{interruptible->load(std::filesystem::path{});}catch(const std::exception&){rejected=true;}
+ if(!rejected)throw std::runtime_error("Invalid model reload accepted");
+ rejected=false;try{interruptible->infer("Test stale model","composer");}catch(const std::exception&){rejected=true;}
+ if(!rejected||midTokens!=1)throw std::runtime_error("Previous model retained after failed reload");
+ std::cout<<"FAILED_RELOAD_PASS; MID_CANCEL_PASS; PRE_CANCEL_PASS; GENERATION_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

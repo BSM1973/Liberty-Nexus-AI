@@ -15,7 +15,7 @@ public:
     void clearUnused();
     std::uintmax_t accountedBytes() const;
 private:
-    struct Entry { Resource value; std::uintmax_t bytes; std::uint64_t used; };
+    struct Entry { Resource value; std::uintmax_t bytes; std::uint64_t used; std::filesystem::file_time_type modified; };
     mutable std::mutex mutex_;
     std::map<std::filesystem::path,Entry> entries_;
     std::uintmax_t budget_, bytes_=0;

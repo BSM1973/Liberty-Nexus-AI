@@ -7,6 +7,9 @@ on:
       - 'tools/neural_benchmark.py'
       - 'tests/gguf_qualification.cpp'
       - 'src/core/GgufModel.cpp'
+      - 'src/core/ResourceCache.cpp'
+      - 'include/nexus/**'
+      - 'CMakeLists.txt'
   workflow_dispatch:
 permissions:
   contents: read

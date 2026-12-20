@@ -3,21 +3,32 @@
 #include <chrono>
 #include <stdexcept>
 namespace nexus {
+TaskScheduler::TaskScheduler(std::size_t active,std::size_t pending):state_(std::make_shared<State>(active,pending)){}
+TaskScheduler::Lease::~Lease(){
+    std::lock_guard lock(state_->mutex);
+    --state_->active;
+    state_->cv.notify_all();
+}
 std::unique_ptr<TaskScheduler::Lease> TaskScheduler::acquire(int priority,const std::shared_ptr<std::atomic_bool>& cancel){
-    std::unique_lock lock(mutex_);
+    auto s=state_;
+    std::unique_lock lock(s->mutex);
     auto stopped=[&]{return cancel&&cancel->load();};
     if(stopped())throw std::runtime_error("Tâche annulée.");
-    if(queue_.size()>=capacity_ && (active_>=limit_||!queue_.empty()))throw std::runtime_error("File neuronale pleine.");
+    if(s->queue.size()>=s->capacity && (s->active>=s->limit||!s->queue.empty()))throw std::runtime_error("File neuronale pleine.");
     Ticket ticket{priority};
-    auto pos=std::find_if(queue_.begin(),queue_.end(),[&](auto* t){return t->priority<priority;});
-    queue_.insert(pos,&ticket);
-    while(!stopped()&&(active_>=limit_||queue_.front()!=&ticket))cv_.wait_for(lock,std::chrono::milliseconds(25));
-    queue_.erase(std::find(queue_.begin(),queue_.end(),&ticket));
-    if(stopped()){cv_.notify_all();throw std::runtime_error("Tâche annulée.");}
-    auto lease=std::make_unique<Lease>(*this);
-    ++active_;cv_.notify_all();return lease;
+    auto pos=std::find_if(s->queue.begin(),s->queue.end(),[&](auto* t){return t->priority<priority;});
+    s->queue.insert(pos,&ticket);
+    auto remove=[&]{s->queue.erase(std::find(s->queue.begin(),s->queue.end(),&ticket));s->cv.notify_all();};
+    try {
+        while(!stopped()&&(s->active>=s->limit||s->queue.front()!=&ticket))s->cv.wait_for(lock,std::chrono::milliseconds(25));
+        if(stopped())throw std::runtime_error("Tâche annulée.");
+        // Allocate before reserving an active slot; allocation failure cannot leak a slot.
+        auto lease=std::unique_ptr<Lease>(new Lease(s));
+        ++s->active;
+        remove();
+        return lease;
+    } catch(...) {remove();throw;}
 }
-void TaskScheduler::release(){std::lock_guard lock(mutex_);--active_;cv_.notify_all();}
-std::size_t TaskScheduler::pending() const{std::lock_guard lock(mutex_);return queue_.size();}
+std::size_t TaskScheduler::pending() const{auto s=state_;std::lock_guard lock(s->mutex);return s->queue.size();}
 TaskScheduler& sharedScheduler(){static TaskScheduler scheduler(1,8);return scheduler;}
 }
