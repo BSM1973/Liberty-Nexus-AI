@@ -1,0 +1,29 @@
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+namespace nexus {
+// Offline symbolic analysis; never call from the audio thread.
+// Pitch 0..127, velocity 1..127, PPQ ticks; channel 10 percussion excluded by importer.
+struct MusicalNote { int pitch, velocity; std::int64_t start, duration; };
+struct ChordObservation { std::int64_t tick; std::string name; };
+struct MusicalContext {
+    std::size_t notes=0, onsets=0, offQuarterOnsets=0;
+    int ppq=0, lowest=-1, highest=-1;
+    std::int64_t endTick=0;
+    bool monophonic=false;
+    std::size_t ascending=0, descending=0, repeated=0;
+    std::array<std::size_t,12> pitchClasses{};
+    std::vector<std::string> compatibleScales;
+    std::vector<ChordObservation> chords;
+};
+MusicalContext analyzeMusic(std::span<const MusicalNote> notes,int ppq);
+std::string musicalSummary(const MusicalContext& context);
+std::string musicalPrompt(std::string_view request,std::string_view agent,
+                          const std::optional<MusicalContext>& context={});
+}

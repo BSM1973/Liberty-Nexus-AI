@@ -1,11 +1,12 @@
 #pragma once
 #include "nexus/AgentRegistry.h"
+#include "nexus/MusicalIntelligence.h"
 #include <string>
 #include <string_view>
 #include <vector>
 namespace nexus {
 enum class TaskStatus { queued, unavailable, completed, failed };
-struct TaskRequest { std::string prompt; std::vector<std::string> agentIds; };
+struct TaskRequest { std::string prompt; std::vector<std::string> agentIds; std::optional<MusicalContext> musicalContext={}; };
 struct TaskResult { TaskStatus status; std::string message; std::vector<std::string> selectedAgents; };
 class InferenceBackend {
 public:

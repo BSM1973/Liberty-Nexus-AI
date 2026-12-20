@@ -1,6 +1,8 @@
 #include "PluginEditor.h"
 #include "nexus/TaskScheduler.h"
 #include "nexus/AgentRegistry.h"
+#include <cmath>
+#include <stdexcept>
 #ifdef NEXUS_HAS_LLAMA
 #include "nexus/GgufModel.h"
 #endif
@@ -9,20 +11,52 @@ juce::String str(std::string_view s){return juce::String::fromUTF8(s.data(),stat
 std::filesystem::path pathOf(const juce::File& f){return std::filesystem::u8path(f.getFullPathName().toStdString());}
 juce::String pathText(const std::filesystem::path& p){auto u=p.u8string();return juce::String::fromUTF8(reinterpret_cast<const char*>(u.data()),static_cast<int>(u.size()));}
 std::string agentId(int i){if(i==1)return "nexus";if(i>=2 && i<=17)return std::string(nexus::AgentRegistry::all()[static_cast<size_t>(i-2)].id);return {};}
+nexus::MusicalContext readMidiContext(const juce::File& file){
+    if(file.getSize()<=0||file.getSize()>2*1024*1024)throw std::runtime_error("MIDI: fichier vide ou supérieur à 2 Mio.");
+    juce::FileInputStream input(file);
+    juce::MidiFile midi;int type=-1;
+    if(!input.openedOk()||!midi.readFrom(input,false,&type)||type<0||type>1||midi.getTimeFormat()<=0)
+        throw std::runtime_error("MIDI: format 0/1 PPQ requis.");
+    std::vector<nexus::MusicalNote> notes;
+    for(int t=0;t<midi.getNumTracks();++t){
+        std::array<std::optional<nexus::MusicalNote>,16*128> active{};
+        const auto* track=midi.getTrack(t);
+        for(int i=0;i<track->getNumEvents();++i){
+            const auto& message=track->getEventPointer(i)->message;
+            if(!message.isNoteOn()&&!message.isNoteOff())continue;
+            if(message.getChannel()==10)continue;
+            const auto tick=message.getTimeStamp();
+            if(!std::isfinite(tick)||tick<0||tick>10000000||std::floor(tick)!=tick)
+                throw std::runtime_error("MIDI: position hors limites.");
+            auto& note=active[static_cast<std::size_t>((message.getChannel()-1)*128+message.getNoteNumber())];
+            if(message.isNoteOn()){
+                if(note)throw std::runtime_error("MIDI: notes identiques superposées.");
+                note=nexus::MusicalNote{message.getNoteNumber(),message.getVelocity(),static_cast<std::int64_t>(tick),0};
+            }else if(note){
+                note->duration=static_cast<std::int64_t>(tick)-note->start;
+                if(note->duration<=0||notes.size()>=4096)throw std::runtime_error("MIDI: durée ou quantité de notes invalide.");
+                notes.push_back(*note);note.reset();
+            }
+        }
+        for(const auto& note:active)if(note)throw std::runtime_error("MIDI: note sans fin.");
+    }
+    if(notes.empty())throw std::runtime_error("MIDI: aucune note mélodique ou harmonique.");
+    return nexus::analyzeMusic(notes,midi.getTimeFormat());
+}
 juce::File settings(){return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("NexusAI").getChildFile("models.xml");}
 }
 NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
-    for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&instruction_,&output_})addAndMakeVisible(c);
+    for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL MODEL CONTROL CENTER / v0.2.9",juce::dontSendNotification);
+    subtitle_.setText("MUSICAL INTELLIGENCE ENGINE / v0.3.0",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
     int i=2;for(auto a:nexus::AgentRegistry::all())agents_.addItem(str(a.displayName),i++);
     agents_.setSelectedId(1);
     instruction_.setMultiLine(true);output_.setMultiLine(true);output_.setReadOnly(true);
-    for(auto* b:{&import_,&assign_,&remove_,&execute_,&cancel_})b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff193b55));
+    for(auto* b:{&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_})b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff193b55));
     language_.onChange=[this]{translate();refresh();};
     agents_.onChange=[this]{refresh();};models_.onChange=[this]{refresh();};
     import_.onClick=[this]{
@@ -35,6 +69,15 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     };
     assign_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.assign(agentId(agents_.getSelectedId()),entries_[static_cast<size_t>(n-1)].id);persist();refresh();}};
     remove_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.remove(entries_[static_cast<size_t>(n-1)].id);persist();refresh();}};
+    midiImport_.onClick=[this]{
+        chooser_=std::make_unique<juce::FileChooser>("MIDI",juce::File{},"*.mid;*.midi");
+        chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<NexusEditor>(this)](const juce::FileChooser& fc){
+            if(!safe||safe->busy_||fc.getResult()==juce::File{})return;
+            try{auto context=readMidiContext(fc.getResult());safe->musicalContext_=std::move(context);safe->midiName_=fc.getResult().getFileName();safe->refresh();safe->state_.setText("MIDI analysé / MIDI analyzed",juce::dontSendNotification);}
+            catch(const std::exception& e){safe->state_.setText(str(e.what()),juce::dontSendNotification);}
+        });
+    };
+    midiClear_.onClick=[this]{musicalContext_.reset();midiName_.clear();refresh();};
     execute_.onClick=[this]{run();};
     cancel_.onClick=[this]{if(cancelled_)cancelled_->store(true);state_.setText("Annulation / Cancelling…",juce::dontSendNotification);};
     restore();translate();refresh();
@@ -44,6 +87,7 @@ NexusEditor::~NexusEditor(){if(cancelled_)cancelled_->store(true);if(worker_.joi
 void NexusEditor::translate(){
     bool fr=language_.getSelectedId()==1;
     import_.setButtonText(fr?"Importer GGUF":"Import GGUF");assign_.setButtonText(fr?"Attribuer":"Assign");remove_.setButtonText(fr?"Retirer":"Remove");execute_.setButtonText(fr?"Exécuter":"Run");cancel_.setButtonText(fr?"Annuler":"Cancel");
+    midiImport_.setButtonText(fr?"Analyser MIDI":"Analyze MIDI");midiClear_.setButtonText(fr?"Effacer MIDI":"Clear MIDI");
     instruction_.setTextToShowWhenEmpty(fr?"Décris ton objectif musical…":"Describe your musical goal…",juce::Colour(0xff8ba3bb));
 }
 void NexusEditor::refresh(){
@@ -53,6 +97,8 @@ void NexusEditor::refresh(){
     models_.setSelectedId(chosen?chosen:(entries_.empty()?0:1),juce::dontSendNotification);
     auto a=manager_.assigned(agentId(agents_.getSelectedId()));bool fr=language_.getSelectedId()==1;
     details_.setText(a?pathText(a->path.filename())+" / "+juce::String(static_cast<double>(a->bytes)/1048576.0,1)+" MiB":(fr?"Aucun modèle attribué":"No model assigned"),juce::dontSendNotification);
+    midiDetails_.setText(musicalContext_?midiName_+" / "+juce::String(static_cast<int>(musicalContext_->notes))+(fr?" notes analysées":" notes analyzed"):(fr?"Aucun contexte MIDI":"No MIDI context"),juce::dontSendNotification);
+    midiImport_.setEnabled(!busy_);midiClear_.setEnabled(!busy_&&musicalContext_.has_value());
     import_.setEnabled(!busy_);assign_.setEnabled(!busy_&&!entries_.empty());remove_.setEnabled(!busy_&&!entries_.empty());execute_.setEnabled(!busy_&&a.has_value());cancel_.setEnabled(busy_);
 }
 void NexusEditor::persist(){
@@ -70,6 +116,7 @@ void NexusEditor::run(){
     if(busy_)return;
     auto id=agentId(agents_.getSelectedId());auto m=manager_.assigned(id);auto prompt=instruction_.getText().toStdString();if(!m||prompt.empty())return;
 #ifdef NEXUS_HAS_LLAMA
+    try{prompt=nexus::musicalPrompt(prompt,id,musicalContext_);}catch(const std::exception& e){state_.setText(str(e.what()),juce::dontSendNotification);return;}
     if(worker_.joinable())worker_.join();
     cancelled_=std::make_shared<std::atomic_bool>(false);
     busy_=true;refresh();state_.setText("Inférence locale / Local inference…",juce::dontSendNotification);
@@ -91,5 +138,6 @@ void NexusEditor::resized(){
     auto r=getLocalBounds().reduced(24);auto top=r.removeFromTop(44);language_.setBounds(top.removeFromRight(140));title_.setBounds(top);subtitle_.setBounds(r.removeFromTop(28));r.removeFromTop(12);
     auto row=r.removeFromTop(34);agents_.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(3));models_.setBounds(row.reduced(3));
     row=r.removeFromTop(38);int w=row.getWidth()/3;import_.setBounds(row.removeFromLeft(w).reduced(3));assign_.setBounds(row.removeFromLeft(w).reduced(3));remove_.setBounds(row.reduced(3));details_.setBounds(r.removeFromTop(28));
+    row=r.removeFromTop(34);midiImport_.setBounds(row.removeFromLeft(136).reduced(3));midiClear_.setBounds(row.removeFromLeft(120).reduced(3));midiDetails_.setBounds(row.reduced(3));
     state_.setBounds(r.removeFromBottom(28));auto controls=r.removeFromBottom(38);execute_.setBounds(controls.removeFromLeft(controls.getWidth()/2).reduced(3));cancel_.setBounds(controls.reduced(3));instruction_.setBounds(r.removeFromTop(r.getHeight()/3).reduced(3));output_.setBounds(r.reduced(3));
 }

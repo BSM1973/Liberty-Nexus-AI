@@ -25,5 +25,12 @@ int main() {
     assert(response.status == TaskStatus::completed);
     assert(response.selectedAgents.size() == 2);
     assert(response.message.find("composer:Compose") != std::string::npos);
+    const std::vector<MusicalNote> notes{{60,90,0,480},{64,90,0,480},{67,90,0,480}};
+    auto context=analyzeMusic(notes,480);
+    auto contextual=connected.submit({"Arrange",{"nexus","arranger"},context});
+    assert(contextual.status==TaskStatus::completed);
+    assert(contextual.selectedAgents.size()==2);
+    assert(contextual.message.find("0:C major")!=std::string::npos);
+    assert(contextual.message.find("Prioritize sections")!=std::string::npos);
     std::cout << "NEXUS core tests passed\n";
 }

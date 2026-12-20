@@ -9,7 +9,7 @@ TaskResult NeuralCoordinator::submit(const TaskRequest& request) const {
     std::unordered_set<std::string> seen;
     TaskResult result{TaskStatus::unavailable, "Aucun modèle IA connecté : exécution indisponible.", {}};
     for (const auto& id : request.agentIds) {
-        if (!AgentRegistry::find(id)) return {TaskStatus::failed, "Agent inconnu : " + id, {}};
+        if (id!="nexus" && !AgentRegistry::find(id)) return {TaskStatus::failed, "Agent inconnu : " + id, {}};
         if (seen.insert(id).second) result.selectedAgents.push_back(id);
     }
     if (!backend_ || !backend_->available()) return result;
@@ -17,7 +17,7 @@ TaskResult NeuralCoordinator::submit(const TaskRequest& request) const {
     try {
         for (const auto& id : result.selectedAgents) {
             if (!result.message.empty()) result.message += "\n";
-            result.message += backend_->execute(request.prompt, id);
+            result.message += backend_->execute(musicalPrompt(request.prompt,id,request.musicalContext), id);
         }
         result.status = TaskStatus::completed;
     } catch (const std::exception& e) {

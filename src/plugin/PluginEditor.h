@@ -18,9 +18,11 @@ private:
     void restore();
     void run();
     juce::ComboBox language_, agents_, models_;
-    juce::Label title_, subtitle_, state_, details_;
-    juce::TextButton import_, assign_, remove_, execute_, cancel_;
+    juce::Label title_, subtitle_, state_, details_, midiDetails_;
+    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_;
     juce::TextEditor instruction_, output_;
+    std::optional<nexus::MusicalContext> musicalContext_;
+    juce::String midiName_;
     nexus::ModelManager manager_;
     std::vector<nexus::ModelInfo> entries_;
     std::unique_ptr<juce::FileChooser> chooser_;

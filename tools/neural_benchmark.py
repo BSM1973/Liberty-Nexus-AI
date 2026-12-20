@@ -39,6 +39,7 @@ elif len(sys.argv) == 3 and sys.argv[1] == "run" and sys.argv[2] in ("cpu", "aut
     print(report)
     if (result.returncode or "GENERATION_PASS" not in report or "MID_CANCEL_PASS" not in report
             or "PRE_CANCEL_PASS" not in report or "FAILED_RELOAD_PASS" not in report
+            or "MUSICAL_CONTEXT_GENERATION_PASS" not in report
             or report.count("tokens_per_s=") != 12):
         sys.exit(1)
 else:

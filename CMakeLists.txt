@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyNexusAI VERSION 0.2.9 LANGUAGES C CXX)
+project(LibertyNexusAI VERSION 0.3.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NEXUS_BUILD_TESTS "Build engine tests" ON)
 option(NEXUS_BUILD_PLUGIN "Build JUCE VST3/AU/Standalone plugin targets" OFF)
 add_library(nexus_core STATIC
+    src/core/MusicalIntelligence.cpp
     src/core/AgentRegistry.cpp
     src/core/NeuralCoordinator.cpp
     src/core/LocalInference.cpp
@@ -95,6 +96,14 @@ if(NEXUS_BUILD_TESTS)
     endif()
     add_test(NAME nexus_scheduler_tests COMMAND nexus_scheduler_tests)
     set_tests_properties(nexus_scheduler_tests PROPERTIES TIMEOUT 10)
+    add_executable(nexus_musical_tests tests/musical_tests.cpp)
+    target_link_libraries(nexus_musical_tests PRIVATE nexus_core)
+    if(MSVC)
+        target_compile_options(nexus_musical_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(nexus_musical_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME nexus_musical_tests COMMAND nexus_musical_tests)
 endif()
 if(NEXUS_BUILD_PLUGIN)
     include(FetchContent)
