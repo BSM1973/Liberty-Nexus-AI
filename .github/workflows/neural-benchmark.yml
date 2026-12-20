@@ -8,6 +8,8 @@ on:
       - 'tests/gguf_qualification.cpp'
       - 'src/core/GgufModel.cpp'
       - 'src/core/ResourceCache.cpp'
+      - 'src/core/MusicalIntelligence.cpp'
+      - 'src/core/HarmonicIntelligence.cpp'
       - 'include/nexus/**'
       - 'CMakeLists.txt'
   workflow_dispatch:
