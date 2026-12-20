@@ -21,10 +21,11 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
     std::vector<nexus::MeterSignature> meters;
     for(int t=0;t<midi.getNumTracks();++t){
         std::array<std::optional<nexus::MusicalNote>,16*128> active{};
+        std::array<int,16> programs{};programs.fill(-1);
         const auto* track=midi.getTrack(t);
         for(int i=0;i<track->getNumEvents();++i){
             const auto& message=track->getEventPointer(i)->message;
-            if(!message.isNoteOn()&&!message.isNoteOff()&&!message.isTimeSignatureMetaEvent())continue;
+            if(!message.isNoteOn()&&!message.isNoteOff()&&!message.isTimeSignatureMetaEvent()&&!message.isProgramChange())continue;
             const auto tick=message.getTimeStamp();
             if(!std::isfinite(tick)||tick<0||tick>10000000||std::floor(tick)!=tick)
                 throw std::runtime_error("MIDI: position hors limites.");
@@ -33,10 +34,11 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
                 if(meters.size()>=128)throw std::runtime_error("MIDI: trop de signatures rythmiques.");
                 meters.push_back({static_cast<std::int64_t>(tick),numerator,denominator});continue;
             }
+            if(message.isProgramChange()){programs[static_cast<std::size_t>(message.getChannel()-1)]=message.getProgramChangeNumber();continue;}
             auto& note=active[static_cast<std::size_t>((message.getChannel()-1)*128+message.getNoteNumber())];
             if(message.isNoteOn()){
                 if(note)throw std::runtime_error("MIDI: notes identiques superposées.");
-                note=nexus::MusicalNote{message.getNoteNumber(),message.getVelocity(),static_cast<std::int64_t>(tick),0,message.getChannel(),t};
+                note=nexus::MusicalNote{message.getNoteNumber(),message.getVelocity(),static_cast<std::int64_t>(tick),0,message.getChannel(),t,programs[static_cast<std::size_t>(message.getChannel()-1)]};
             }else if(note){
                 note->duration=static_cast<std::int64_t>(tick)-note->start;
                 if(note->duration<=0||notes.size()>=4096)throw std::runtime_error("MIDI: durée ou quantité de notes invalide.");
@@ -54,7 +56,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("ADVANCED RHYTHMIC ENGINE / v0.3.3",juce::dontSendNotification);
+    subtitle_.setText("ADVANCED ARRANGEMENT ENGINE / v0.3.4",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);

@@ -12,6 +12,7 @@ on:
       - 'src/core/HarmonicIntelligence.cpp'
       - 'src/core/MelodicIntelligence.cpp'
       - 'src/core/RhythmicIntelligence.cpp'
+      - 'src/core/ArrangementIntelligence.cpp'
       - 'include/nexus/**'
       - 'CMakeLists.txt'
   workflow_dispatch:

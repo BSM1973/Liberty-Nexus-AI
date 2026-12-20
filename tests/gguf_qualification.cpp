@@ -54,13 +54,15 @@ int main(int argc,char** argv){
     throw std::runtime_error("Melodic context mismatch");
  if(music.rhythm.percussionNotes!=3||music.notes!=10||music.rhythm.subdivision!=12||
     music.rhythm.meters.size()!=1)throw std::runtime_error("Rhythmic context mismatch");
+ if(music.arrangement.tracks!=2||music.arrangement.laneCount!=2||music.arrangement.percussionLanes!=1||
+    music.arrangement.peakSimultaneousLanes!=2)throw std::runtime_error("Arrangement context mismatch");
  for(int round=0;round<3;++round)for(auto [agent,prompt]:prompts){
  std::cout<<"GENERATION_START round="<<round<<" agent="<<agent<<"\n";
  const bool contextual=round==0&&std::string_view(agent)=="composer";
  const auto request=contextual?nexus::musicalPrompt(prompt,agent,music):std::string(prompt);
  tokens=0;first=0;start=Clock::now();auto output=model->infer(request,agent);auto elapsed=seconds(start);
  if(output.empty()||!tokens)throw std::runtime_error("Empty inference");
- if(contextual)std::cout<<"MUSICAL_CONTEXT_GENERATION_PASS; HARMONIC_CONTEXT_GENERATION_PASS; MELODIC_CONTEXT_GENERATION_PASS; RHYTHMIC_CONTEXT_GENERATION_PASS\n";
+ if(contextual)std::cout<<"MUSICAL_CONTEXT_GENERATION_PASS; HARMONIC_CONTEXT_GENERATION_PASS; MELODIC_CONTEXT_GENERATION_PASS; RHYTHMIC_CONTEXT_GENERATION_PASS; ARRANGEMENT_CONTEXT_GENERATION_PASS\n";
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}

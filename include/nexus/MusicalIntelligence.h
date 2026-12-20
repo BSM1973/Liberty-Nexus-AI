@@ -2,6 +2,7 @@
 #include "nexus/HarmonicIntelligence.h"
 #include "nexus/MelodicIntelligence.h"
 #include "nexus/RhythmicIntelligence.h"
+#include "nexus/ArrangementIntelligence.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +14,7 @@
 namespace nexus {
 // Offline symbolic analysis; never call from the audio thread.
 // Pitch 0..127, velocity 1..127, PPQ ticks; channel 10 is excluded from pitch analysis.
-struct MusicalNote { int pitch, velocity; std::int64_t start, duration; int channel=1, track=0; };
+struct MusicalNote { int pitch, velocity; std::int64_t start, duration; int channel=1, track=0, program=-1; };
 struct ChordObservation { std::int64_t tick; std::string name; };
 struct MusicalContext {
     std::size_t notes=0, onsets=0, offQuarterOnsets=0;
@@ -27,6 +28,7 @@ struct MusicalContext {
     HarmonicAnalysis harmony;
     MelodicAnalysis melody;
     RhythmicAnalysis rhythm;
+    ArrangementAnalysis arrangement;
 };
 MusicalContext analyzeMusic(std::span<const MusicalNote> notes,int ppq,std::span<const MeterSignature> meters={});
 std::string musicalSummary(const MusicalContext& context);
