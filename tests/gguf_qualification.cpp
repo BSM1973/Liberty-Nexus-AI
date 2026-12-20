@@ -40,29 +40,32 @@ int main(int argc,char** argv){
  auto t=Clock::now();model->load(std::filesystem::u8path(argv[1]));
  std::cout<<"mode="<<mode<<" gpu_supported="<<nexus::gpuOffloadAvailable()<<" load_s="<<seconds(t)<<"\n";
  const std::array<std::pair<const char*,const char*>,4> prompts{{
- {"composer","Propose four diatonic chords in C major."},{"arranger","Suggest an eight bar rock arrangement."},{"mix","Explain bass and kick masking."},{"mentor","Explain MIDI velocity in French."}}};
- const std::array<nexus::MusicalNote,13> midi{{
-    {64,90,0,480},{67,90,0,480},{71,90,0,480},{72,90,0,480},
+ {"orchestrator","Suggest a playable orchestration for this MIDI context."},{"arranger","Suggest an eight bar rock arrangement."},{"mix","Explain bass and kick masking."},{"mentor","Explain MIDI velocity in French."}}};
+ const std::array<nexus::MusicalNote,14> midi{{
+    {64,90,0,480,1,0,40},{67,90,0,480},{71,90,0,480},{72,90,0,480},
     {48,80,480,600},{52,80,480,600},{55,80,480,600},
     {60,90,480,120},{62,90,600,120},{64,90,720,120},
-    {36,100,0,60,10,1},{38,80,160,60,10,1},{42,70,320,60,10,1}}};
+    {36,100,0,60,10,1},{38,80,160,60,10,1},{42,70,320,60,10,1},
+    {64,90,0,480,2,2,56}}};
  const std::array<nexus::MeterSignature,1> meters{{{0,4,4}}};
  const auto music=nexus::analyzeMusic(midi,480,meters);
  if(music.harmony.chords.empty()||music.harmony.chords[0].candidates.empty()||
     music.harmony.chords[0].candidates[0]!="Cmaj7/E")throw std::runtime_error("Harmonic context mismatch");
  if(music.melody.passingCandidates!=1||music.melody.stepResolutions!=1)
     throw std::runtime_error("Melodic context mismatch");
- if(music.rhythm.percussionNotes!=3||music.notes!=10||music.rhythm.subdivision!=12||
+ if(music.rhythm.percussionNotes!=3||music.notes!=11||music.rhythm.subdivision!=12||
     music.rhythm.meters.size()!=1)throw std::runtime_error("Rhythmic context mismatch");
- if(music.arrangement.tracks!=2||music.arrangement.laneCount!=2||music.arrangement.percussionLanes!=1||
-    music.arrangement.peakSimultaneousLanes!=2)throw std::runtime_error("Arrangement context mismatch");
+ if(music.arrangement.tracks!=3||music.arrangement.laneCount!=3||music.arrangement.percussionLanes!=1||
+    music.arrangement.peakSimultaneousLanes!=3)throw std::runtime_error("Arrangement context mismatch");
+ if(music.orchestration.pitchedLanes!=2||music.orchestration.alignedUnisons!=1||music.orchestration.knownProgramNotes!=2)
+    throw std::runtime_error("Orchestration context mismatch");
  for(int round=0;round<3;++round)for(auto [agent,prompt]:prompts){
  std::cout<<"GENERATION_START round="<<round<<" agent="<<agent<<"\n";
- const bool contextual=round==0&&std::string_view(agent)=="composer";
+ const bool contextual=round==0&&std::string_view(agent)=="orchestrator";
  const auto request=contextual?nexus::musicalPrompt(prompt,agent,music):std::string(prompt);
  tokens=0;first=0;start=Clock::now();auto output=model->infer(request,agent);auto elapsed=seconds(start);
  if(output.empty()||!tokens)throw std::runtime_error("Empty inference");
- if(contextual)std::cout<<"MUSICAL_CONTEXT_GENERATION_PASS; HARMONIC_CONTEXT_GENERATION_PASS; MELODIC_CONTEXT_GENERATION_PASS; RHYTHMIC_CONTEXT_GENERATION_PASS; ARRANGEMENT_CONTEXT_GENERATION_PASS\n";
+ if(contextual)std::cout<<"MUSICAL_CONTEXT_GENERATION_PASS; HARMONIC_CONTEXT_GENERATION_PASS; MELODIC_CONTEXT_GENERATION_PASS; RHYTHMIC_CONTEXT_GENERATION_PASS; ARRANGEMENT_CONTEXT_GENERATION_PASS; ORCHESTRATION_CONTEXT_GENERATION_PASS\n";
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}

@@ -3,6 +3,7 @@
 #include "nexus/MelodicIntelligence.h"
 #include "nexus/RhythmicIntelligence.h"
 #include "nexus/ArrangementIntelligence.h"
+#include "nexus/OrchestrationIntelligence.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +30,7 @@ struct MusicalContext {
     MelodicAnalysis melody;
     RhythmicAnalysis rhythm;
     ArrangementAnalysis arrangement;
+    OrchestrationAnalysis orchestration;
 };
 MusicalContext analyzeMusic(std::span<const MusicalNote> notes,int ppq,std::span<const MeterSignature> meters={});
 std::string musicalSummary(const MusicalContext& context);
