@@ -140,8 +140,10 @@ int main(int argc,char** argv){
     const auto generationStart=Clock::now();
     auto gen=nexus::makeGgufGenerationModel(cancel,compute);
     gen->load(std::filesystem::u8path(argv[1]));
-    auto plan=nexus::parseGenerationPlan(gen->infer(nexus::generationPrompt("Original four-bar C minor sketch, 120 BPM, enriched chords and inversions, varied melodic phrase with rests and passing notes.","composer"),"composer"));
-    if(plan.protocolVersion!=3)throw std::runtime_error("Neural melodic protocol mismatch");
+    auto score=gen->infer(nexus::generationPrompt("Original four-bar C minor sketch, 120 BPM, enriched chords and inversions, varied melodic phrase with rests and passing notes, swung drums, ghost snare and tom fill.","composer"),"composer");
+    std::cout<<"NEURAL_SCORE_OUTPUT\n"<<score<<"\n";
+    auto plan=nexus::parseGenerationPlan(score);
+    if(plan.protocolVersion!=4)throw std::runtime_error("Neural rhythmic protocol mismatch");
     auto generated=nexus::renderGeneration(plan);
     for(int tick=0;tick<7680;tick+=960){
         std::size_t count=0;
@@ -156,13 +158,44 @@ int main(int argc,char** argv){
     }
     if(melody.notes<8||melody.notes>32||renderedMelody!=melody.notes||
        melody.chordTones+melody.nonChordTones!=melody.notes)throw std::runtime_error("Neural melodic analysis mismatch");
+    const auto rhythm=nexus::analyzeGeneratedRhythm(plan);
+    std::size_t drumCount=0,expectedDrums=0;
+    for(auto n:generated.notes)if(n.track==4)++drumCount;
+    for(std::size_t bar=0;bar<4;++bar){
+        const auto& b=plan.bars[bar];const auto& d=*b.drums;
+        for(std::size_t beat=0;beat<4;++beat){
+            auto code=d.beats[beat];
+            const std::array<int,4> masks{code.kick,code.snare,code.hat,code.tom};
+            const std::array<int,4> pitches{36,38,42,45};
+            const int accent=code.dynamics==1?12:0;
+            const std::array<int,4> velocities{b.velocity+accent,code.dynamics==2?b.velocity-35:b.velocity-5+accent,
+                b.velocity-20+accent,b.velocity-10+accent};
+            for(std::size_t lane=0;lane<4;++lane)for(int slot=0;slot<4;++slot){
+                if(!(masks[lane]&(1<<slot)))continue;
+                ++expectedDrums;
+                const auto tick=static_cast<int>(bar)*1920+static_cast<int>(beat)*480+slot*120+(slot%2?d.swing*20:0);
+                std::size_t hits=0;
+                for(auto n:generated.notes)if(n.track==4&&n.channel==10&&n.pitch==pitches[lane]&&n.start==tick&&
+                    n.duration==60&&n.velocity==velocities[lane])++hits;
+                if(hits!=1)throw std::runtime_error("Neural drum event mapping mismatch");
+                if(lane==0&&b.rhythm==3){
+                    std::size_t bassHits=0;
+                    for(auto n:generated.notes)if(n.track==2&&n.channel==2&&n.start==tick)++bassHits;
+                    if(bassHits!=1)throw std::runtime_error("Neural kick/bass synchronization mismatch");
+                }
+            }
+        }
+    }
+    if(drumCount!=expectedDrums||drumCount<4||drumCount>256||
+       rhythm.kicks+rhythm.snares+rhythm.hats+rhythm.toms!=drumCount)
+        throw std::runtime_error("Neural rhythmic analysis mismatch");
     auto midiBytes=nexus::encodeGeneratedMidi(generated);
     const std::array<nexus::MeterSignature,1> gm{{{0,4,4}}};
     const std::array<nexus::TempoEvent,1> gt{{{0,60000000/plan.bpm}}};
     auto context=nexus::analyzeMusic(generated.notes,generated.ppq,gm,{},gt);
     if(midiBytes.size()<100||context.arrangement.laneCount!=4||context.endTick!=7680)
         throw std::runtime_error("Neural MIDI generation mismatch");
-    std::cout<<"NEURAL_MELODIC_GENERATION_PASS; NEURAL_HARMONIC_GENERATION_PASS; NEURAL_MIDI_GENERATION_PASS notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<" elapsed_s="<<seconds(generationStart)<<" peak_process_bytes="<<peakBytes()<<"\n";
+    std::cout<<"NEURAL_RHYTHMIC_GENERATION_PASS; NEURAL_MELODIC_GENERATION_PASS; NEURAL_HARMONIC_GENERATION_PASS; NEURAL_MIDI_GENERATION_PASS drum_hits="<<drumCount<<" notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<" elapsed_s="<<seconds(generationStart)<<" peak_process_bytes="<<peakBytes()<<"\n";
  }
  std::cout<<"BENCHMARK_STAGE_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}

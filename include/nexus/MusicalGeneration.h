@@ -12,6 +12,9 @@ enum class ChordQuality { major, minor, suspended4, diminished, augmented, suspe
 struct GeneratedChord {int root=0;ChordQuality quality=ChordQuality::major;int inversion=0;};
 struct TonalTarget {int tonic=0;bool minor=false;};
 struct GeneratedMelodyEvent {int pitch=-1;int eighths=1;}; // -1 is an explicit rest
+// Four bits map to sixteenth positions 1, e, &, a (least significant first).
+struct GeneratedDrumBeat { int kick=0,snare=0,hat=0,tom=0,dynamics=0; };
+struct GeneratedDrums { int swing=0;std::array<GeneratedDrumBeat,4> beats{}; };
 struct GenerationBar {
     int root=0; // pitch class C=0
     ChordQuality quality=ChordQuality::major;
@@ -20,6 +23,7 @@ struct GenerationBar {
     std::optional<GeneratedChord> secondChord;
     std::optional<TonalTarget> target;
     std::array<std::vector<GeneratedMelodyEvent>,2> melody;
+    std::optional<GeneratedDrums> drums;
 };
 struct GenerationPlan {
     int bpm=120;
@@ -42,6 +46,11 @@ struct GeneratedMelodyAnalysis {
 };
 GeneratedMelodyAnalysis analyzeGeneratedMelody(const GenerationPlan&);
 std::string generatedMelodySummary(const GenerationPlan&);
+struct GeneratedRhythmAnalysis {
+    std::size_t kicks=0,snares=0,hats=0,toms=0,ghostSnares=0,accentedHits=0,offbeatHits=0,swungHits=0,patternChanges=0;
+};
+GeneratedRhythmAnalysis analyzeGeneratedRhythm(const GenerationPlan&);
+std::string generatedRhythmSummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }

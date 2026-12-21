@@ -7,6 +7,7 @@
 #include <sstream>
 #include <limits>
 #include <cmath>
+#include <bit>
 namespace nexus {
 namespace {
 constexpr int ppq=480,barTicks=4*ppq,totalTicks=4*barTicks;
@@ -60,13 +61,13 @@ void validateChord(GeneratedChord c){
     if(c.root<0||c.root>11||c.inversion<0||static_cast<std::size_t>(c.inversion)>=spec(c.quality).count)reject();
 }
 void validate(const GenerationPlan& p){
-    if(!contains(tempos,p.bpm)||(p.protocolVersion!=1&&p.protocolVersion!=2&&p.protocolVersion!=3))reject();
+    if(!contains(tempos,p.bpm)||(p.protocolVersion!=1&&p.protocolVersion!=2&&p.protocolVersion!=3&&p.protocolVersion!=4))reject();
     for(auto b:p.bars){
         if(b.melody1<60||b.melody1>83||b.melody2<60||b.melody2>83||
            b.rhythm<0||b.rhythm>3||!contains(velocities,b.velocity))reject();
         validateChord({b.root,b.quality,b.inversion});
         for(const auto& half:b.melody){
-            if(p.protocolVersion!=3){if(!half.empty())reject();continue;}
+            if(p.protocolVersion<3){if(!half.empty())reject();continue;}
             if(half.empty()||half.size()>4)reject();
             int eighths=0;bool pitched=false;
             for(auto e:half){
@@ -75,6 +76,16 @@ void validate(const GenerationPlan& p){
             }
             if(eighths!=4||!pitched)reject();
         }
+        if(p.protocolVersion==4){
+            if(!b.drums||b.drums->swing<0||b.drums->swing>2)reject();
+            bool active=false;
+            for(auto d:b.drums->beats){
+                for(int mask:{d.kick,d.snare,d.hat,d.tom})if(mask<0||mask>15)reject();
+                if(d.dynamics<0||d.dynamics>2)reject();
+                active|=(d.kick|d.snare|d.hat|d.tom)!=0;
+            }
+            if(!active)reject();
+        }else if(b.drums)reject();
         if(p.protocolVersion==1){
             if(b.secondChord||b.target||b.inversion!=0||
                (b.quality!=ChordQuality::major&&b.quality!=ChordQuality::minor&&b.quality!=ChordQuality::suspended4&&b.quality!=ChordQuality::diminished))reject();
@@ -128,9 +139,9 @@ void chunk(Bytes& b,std::string_view id,const Bytes& data){
 void eot(Bytes& b,unsigned delta){vlq(b,delta);b.insert(b.end(),{0xff,0x2f,0});}
 }
 std::string_view generationGrammar() noexcept {
-    return R"GRAM(root ::= "NEXUS3\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nEND"
+    return R"GRAM(root ::= "NEXUS4\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nEND"
 tempo ::= "60" | "72" | "84" | "96" | "108" | "120" | "132" | "144" | "160"
-bar ::= pc " " mode " " chord " " chord " " rhythm " " velocity " | " h4 " | " h4
+bar ::= pc " " mode " " chord " " chord " " rhythm " " velocity " | " h4 " | " h4 " | " swing " " drumbar
 pc ::= [0-9] | "10" | "11"
 mode ::= "M" | "m"
 chord ::= pc " " (triad " " [0-2] | tetrad " " [0-3] | pentad " " [0-4])
@@ -144,13 +155,20 @@ h3 ::= pitch ":3" | pitch ":2" " " tone ":1" | pitch ":1" " " a2 | "R:2 " pitch 
 h2 ::= pitch ":2" | pitch ":1" " " tone ":1" | "R:1 " pitch ":1"
 a3 ::= tone ":3" | tone ":2" " " tone ":1" | tone ":1" " " a2
 a2 ::= tone ":2" | tone ":1" " " tone ":1"
+swing ::= [0-2]
+hex ::= [0-9a-f]
+nz ::= [1-9a-f]
+dyn ::= [0-2]
+beat ::= hex hex hex hex dyn
+active ::= nz hex hex hex dyn | "0" nz hex hex dyn | "00" nz hex dyn | "000" nz dyn
+drumbar ::= active " " beat " " beat " " beat | beat " " active " " beat " " beat | beat " " beat " " active " " beat | beat " " beat " " beat " " active
 rhythm ::= [0-3]
 velocity ::= "60" | "70" | "80" | "90" | "100" | "110"
 )GRAM";
 }
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){
     if(request.empty()||request.size()>1000)throw std::invalid_argument("Objectif de génération vide ou supérieur à 1000 octets.");
-    std::string p="Create an original four-bar 4/4 MIDI sketch. Output NEXUS3, newline, BPM, newline, four lines: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, accompaniment rhythm 0-3, velocity 60/70/80/90/100/110, space | space, first melody half, space | space, second melody half. Each chord and melody half lasts two beats (four eighth-note units). In each melody half write 1-4 events separated by spaces, pitch:duration (MIDI 48-95 or R rest, duration 1-4 eighths, total exactly 4, at least one pitch). Use varied phrases, motifs, chord tones, passing notes and stepwise resolutions where appropriate. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
+    std::string p="Create an original four-bar 4/4 MIDI sketch. Output NEXUS4, newline, BPM, newline, four lines: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, accompaniment rhythm 0-3, velocity 60/70/80/90/100/110, space | space, first melody half, space | space, second melody half, space | space, swing digit 0 straight/1 light/2 strong, then four five-character beat codes separated by spaces. Each beat code is four lowercase hex masks (kick, snare, closed hat, low tom) then dynamics digit (0 normal, 1 accent, 2 ghost snare). Mask bits 1,2,4,8 are sixteenth positions 1,e,&,a; combine bits (f=all, 0=silent). Example 10500 = kick on 1, no snare, hats on 1 and &, no tom, normal. 04002 = ghost snare on &, other lanes silent. At least one drum hit per bar. Vary patterns, syncopations and tom fills. Bass rhythm 0=sustained, 1/2=quarter pulses, 3=kick-linked within chord boundaries. Each chord and melody half lasts two beats (four eighth-note units). In each melody half write 1-4 events separated by spaces, pitch:duration (MIDI 48-95 or R rest, duration 1-4 eighths, total exactly 4, at least one pitch). Use varied phrases, motifs, chord tones, passing notes and stepwise resolutions where appropriate. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
     p+=request;
     // Use existing context guidance, but never treat it as a generated score.
     return musicalPrompt(p,agent,context);
@@ -159,7 +177,8 @@ GenerationPlan parseGenerationPlan(std::string_view output){
     if(output.size()>1024)reject();
     auto version=take(output,'\n');
     GenerationPlan p;
-    if(version=="NEXUS3")p.protocolVersion=3;
+    if(version=="NEXUS4")p.protocolVersion=4;
+    else if(version=="NEXUS3")p.protocolVersion=3;
     else if(version=="NEXUS2")p.protocolVersion=2;
     else if(version!="NEXUS1")reject();
     p.bpm=number(take(output,'\n'));
@@ -183,7 +202,20 @@ GenerationPlan parseGenerationPlan(std::string_view output){
             b.rhythm=number(take(line,' '));b.velocity=number(take(line,' '));
             if(take(line,' ')!="|")reject();
             auto split=line.find(" | ");if(split==std::string_view::npos)reject();
-            std::array<std::string_view,2> halves{line.substr(0,split),line.substr(split+3)};
+            auto second=line.substr(split+3);
+            if(p.protocolVersion==4){
+                auto end=second.find(" | ");if(end==std::string_view::npos)reject();
+                auto drumText=second.substr(end+3);second=second.substr(0,end);
+                GeneratedDrums drums;drums.swing=number(take(drumText,' '));
+                auto hex=[](char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;reject();};
+                for(std::size_t i=0;i<4;++i){
+                    auto code=i<3?take(drumText,' '):drumText;
+                    if(code.size()!=5||code[4]<'0'||code[4]>'2')reject();
+                    drums.beats[i]={hex(code[0]),hex(code[1]),hex(code[2]),hex(code[3]),code[4]-'0'};
+                }
+                b.drums=drums;
+            }
+            std::array<std::string_view,2> halves{line.substr(0,split),second};
             for(std::size_t h=0;h<halves.size();++h){
                 auto text=halves[h];
                 while(!text.empty()){
@@ -230,7 +262,7 @@ std::string generatedHarmonySummary(const GenerationPlan& p){
 }
 GeneratedMelodyAnalysis analyzeGeneratedMelody(const GenerationPlan& p){
     validate(p);GeneratedMelodyAnalysis a;
-    if(p.protocolVersion!=3)return a;
+    if(p.protocolVersion<3)return a;
     struct Half {const std::vector<GeneratedMelodyEvent>* events;unsigned mask;};
     std::vector<Half> halves;
     for(const auto& b:p.bars){
@@ -291,6 +323,43 @@ std::string generatedMelodySummary(const GenerationPlan& p){
      <<". Symbolic observations, not musical-quality scores.";
     return s.str();
 }
+GeneratedRhythmAnalysis analyzeGeneratedRhythm(const GenerationPlan& p){
+    validate(p);GeneratedRhythmAnalysis a;
+    if(p.protocolVersion!=4)return a;
+    std::optional<GeneratedDrums> previous;
+    for(const auto& b:p.bars){
+        const auto& d=*b.drums;bool changed=previous&&previous->swing!=d.swing;
+        for(std::size_t i=0;i<4;++i){
+            auto beat=d.beats[i];
+            auto count=[](int mask){return static_cast<std::size_t>(std::popcount(static_cast<unsigned>(mask)));};
+            a.kicks+=count(beat.kick);a.snares+=count(beat.snare);a.hats+=count(beat.hat);a.toms+=count(beat.tom);
+            if(beat.dynamics==2)a.ghostSnares+=count(beat.snare);
+            for(int mask:{beat.kick,beat.snare,beat.hat,beat.tom}){
+                if(beat.dynamics==1)a.accentedHits+=count(mask);
+                a.offbeatHits+=count(mask&14);
+                if(d.swing)a.swungHits+=count(mask&10);
+            }
+            if(previous){
+                auto old=previous->beats[i];
+                changed|=std::tie(beat.kick,beat.snare,beat.hat,beat.tom,beat.dynamics)!=
+                    std::tie(old.kick,old.snare,old.hat,old.tom,old.dynamics);
+            }
+        }
+        if(changed)++a.patternChanges;
+        previous=d;
+    }
+    return a;
+}
+std::string generatedRhythmSummary(const GenerationPlan& p){
+    auto a=analyzeGeneratedRhythm(p);
+    if(p.protocolVersion<4)return "Rythme / Rhythm: legacy percussion pattern.";
+    std::ostringstream s;
+    s<<"Rythme / Rhythm: kick "<<a.kicks<<", snare "<<a.snares<<", hi-hat "<<a.hats<<", toms "<<a.toms
+     <<"; ghost snare "<<a.ghostSnares<<", accents "<<a.accentedHits
+     <<"; offbeat attacks "<<a.offbeatHits<<", swung hits "<<a.swungHits
+     <<"; bar-to-bar changes "<<a.patternChanges<<". Symbolic observations, not groove-quality scores.";
+    return s.str();
+}
 GeneratedMusic renderGeneration(const GenerationPlan& p){
     validate(p);GeneratedMusic music;music.bpm=p.bpm;
     auto add=[&](int pitch,int velocity,int start,int length,int channel,int track,int program){
@@ -304,6 +373,19 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
             auto notes=voicing(chord,previousVoicing);
             for(auto pitch:notes)add(pitch,v-8,start,length,1,1,0);
             previousVoicing=std::move(notes);
+            if(p.protocolVersion==4&&b.rhythm==3){
+                std::vector<int> attacks{start};
+                for(int beat=0;beat<4;++beat)for(int slot=0;slot<4;++slot){
+                    if(!(b.drums->beats[beat].kick&(1<<slot)))continue;
+                    const int tick=base+beat*ppq+slot*120+(slot%2?b.drums->swing*20:0);
+                    if(tick>start&&tick<start+length)attacks.push_back(tick);
+                }
+                for(std::size_t j=0;j<attacks.size();++j){
+                    int next=j+1<attacks.size()?attacks[j+1]:start+length;
+                    add(36+bassClass(chord),v-5,attacks[j],next-attacks[j]-20,2,2,33);
+                }
+                return;
+            }
             const int bassCount=b.rhythm==0?1:length/ppq;
             for(int beat=0;beat<bassCount;++beat)
                 add(p.protocolVersion==1?36+chord.root:36+bassClass(chord),v-5,start+beat*ppq,bassCount==1?length:ppq-30,2,2,33);
@@ -317,7 +399,7 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
         }else{
             emitChord(first,base,barTicks/2);emitChord(*b.secondChord,base+barTicks/2,barTicks/2);
         }
-        if(p.protocolVersion==3){
+        if(p.protocolVersion>=3){
             for(std::size_t h=0;h<2;++h){
                 int tick=base+static_cast<int>(h)*barTicks/2;
                 for(auto e:b.melody[h]){
@@ -334,8 +416,20 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
                 add(m%2==0?b.melody1:b.melody2,v,base+m*step+offset,b.rhythm==2?ppq/2-20:step-20,3,3,0);
             }
         }
-        // Fixed percussion accompaniment selected by the neural rhythm code.
-        for(int beat=0;beat<4;++beat){
+        if(p.protocolVersion==4){
+            for(int beat=0;beat<4;++beat){
+                auto d=b.drums->beats[beat];
+                for(int slot=0;slot<4;++slot){
+                    const int tick=base+beat*ppq+slot*120+(slot%2?b.drums->swing*20:0);
+                    const int accent=d.dynamics==1?12:0;
+                    if(d.kick&(1<<slot))add(36,v+accent,tick,60,10,4,-1);
+                    if(d.snare&(1<<slot))add(38,d.dynamics==2?v-35:v-5+accent,tick,60,10,4,-1);
+                    if(d.hat&(1<<slot))add(42,v-20+accent,tick,60,10,4,-1);
+                    if(d.tom&(1<<slot))add(45,v-10+accent,tick,60,10,4,-1);
+                }
+            }
+        }else for(int beat=0;beat<4;++beat){ // Legacy fixed accompaniment.
+
             if(beat%2==0||b.rhythm==3)add(36,v,base+beat*ppq,90,10,4,-1);
             if(beat%2==1)add(38,v-5,base+beat*ppq,90,10,4,-1);
             add(42,v-20,base+beat*ppq+ppq/2,80,10,4,-1);
@@ -344,7 +438,7 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
     return music;
 }
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic& music){
-    if(music.ppq!=ppq||music.endTick!=totalTicks||!contains(tempos,music.bpm)||music.notes.empty()||music.notes.size()>256)reject();
+    if(music.ppq!=ppq||music.endTick!=totalTicks||!contains(tempos,music.bpm)||music.notes.empty()||music.notes.size()>392)reject();
     struct Event{int tick,kind,pitch,velocity;};
     std::array<std::vector<Event>,4> events;
     constexpr std::array<int,4> channels{1,2,3,10},programs{0,33,0,-1};
