@@ -11,6 +11,7 @@ enum class ChordQuality { major, minor, suspended4, diminished, augmented, suspe
     dominant9, major9, minor9 };
 struct GeneratedChord {int root=0;ChordQuality quality=ChordQuality::major;int inversion=0;};
 struct TonalTarget {int tonic=0;bool minor=false;};
+struct GeneratedMelodyEvent {int pitch=-1;int eighths=1;}; // -1 is an explicit rest
 struct GenerationBar {
     int root=0; // pitch class C=0
     ChordQuality quality=ChordQuality::major;
@@ -18,6 +19,7 @@ struct GenerationBar {
     int inversion=0;
     std::optional<GeneratedChord> secondChord;
     std::optional<TonalTarget> target;
+    std::array<std::vector<GeneratedMelodyEvent>,2> melody;
 };
 struct GenerationPlan {
     int bpm=120;
@@ -33,6 +35,13 @@ std::string_view generationGrammar() noexcept;
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context={});
 GenerationPlan parseGenerationPlan(std::string_view output);
 std::string generatedHarmonySummary(const GenerationPlan&);
+struct GeneratedMelodyAnalysis {
+    std::size_t notes=0,rests=0,chordTones=0,nonChordTones=0,stepResolutions=0,passingCandidates=0;
+    std::size_t exactMotifs=0,transposedMotifs=0,ascending=0,descending=0,repeated=0;
+    int lowest=-1,highest=-1;
+};
+GeneratedMelodyAnalysis analyzeGeneratedMelody(const GenerationPlan&);
+std::string generatedMelodySummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }

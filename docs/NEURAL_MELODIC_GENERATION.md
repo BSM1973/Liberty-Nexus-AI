@@ -1,0 +1,9 @@
+# v0.4.2 — Advanced Neural Melodic Generation Engine
+
+The local GGUF generation grammar now emits NEXUS3: eight half-bar phrases with 1–4 explicit duration-coded events each. A duration is 1–4 eighth notes; each half totals exactly four eighth notes and must include at least one pitched note. MIDI pitch range 48–95, rests encoded R. Up to 32 actual melody notes per four-bar sketch, independent of the accompaniment rhythm code. The melody is no longer an alternating two-note renderer for NEXUS3. Legacy NEXUS1/NEXUS2 score plans retain their original rendering.
+
+The grammar constrains half-bar duration and at least one pitch, and the parser validates all fields again. Timing and pitches are rendered exactly as selected, with no silent note substitution or automatic correction. The 480 generation-token cap fits within the existing 2048-context/1536-input-token limits; ordinary analysis still uses the previous 256-token cap. Invalid or incomplete outputs remain unexportable.
+
+The generated result panel reports note and rest counts, range and contour, chord/non-chord attacks against each planned chord, step resolution and passing-note candidates within one half phrase, and exact/transposed half-phrase motifs (at least three pitched events, with matching duration and rest positions). These are deterministic observations, not probabilities or independent musical-quality scores. There is no assertion of harmonic correctness, stylistic adherence, or trained phrase-level creative skill.
+
+Regression tests exercise explicit pitch/time rendering, all 46 duration/rest patterns, motifs, passage candidates, invalid plans, rests and legacy compatibility. The real GGUF benchmark validates a NEXUS3 result, all eight chord segments, actual rendered melody, and exportable MIDI. It does not evaluate artistic quality or physical DAW playback. No realtime callback or dependency revisions.

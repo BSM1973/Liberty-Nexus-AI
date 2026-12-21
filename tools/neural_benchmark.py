@@ -51,6 +51,7 @@ elif len(sys.argv) == 3 and sys.argv[1] == "run" and sys.argv[2] in ("cpu", "aut
             or "MUSICAL_FINAL_LOCK_GENERATION_PASS" not in report
             or "NEURAL_MIDI_GENERATION_PASS" not in report
             or "NEURAL_HARMONIC_GENERATION_PASS" not in report
+            or "NEURAL_MELODIC_GENERATION_PASS" not in report
             or report.count("tokens_per_s=") != 12):
         sys.exit(1)
 else:

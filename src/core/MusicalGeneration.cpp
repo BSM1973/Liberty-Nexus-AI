@@ -60,11 +60,21 @@ void validateChord(GeneratedChord c){
     if(c.root<0||c.root>11||c.inversion<0||static_cast<std::size_t>(c.inversion)>=spec(c.quality).count)reject();
 }
 void validate(const GenerationPlan& p){
-    if(!contains(tempos,p.bpm)||(p.protocolVersion!=1&&p.protocolVersion!=2))reject();
+    if(!contains(tempos,p.bpm)||(p.protocolVersion!=1&&p.protocolVersion!=2&&p.protocolVersion!=3))reject();
     for(auto b:p.bars){
         if(b.melody1<60||b.melody1>83||b.melody2<60||b.melody2>83||
            b.rhythm<0||b.rhythm>3||!contains(velocities,b.velocity))reject();
         validateChord({b.root,b.quality,b.inversion});
+        for(const auto& half:b.melody){
+            if(p.protocolVersion!=3){if(!half.empty())reject();continue;}
+            if(half.empty()||half.size()>4)reject();
+            int eighths=0;bool pitched=false;
+            for(auto e:half){
+                if((e.pitch!=-1&&(e.pitch<48||e.pitch>95))||e.eighths<1||e.eighths>4)reject();
+                eighths+=e.eighths;pitched|=e.pitch!=-1;
+            }
+            if(eighths!=4||!pitched)reject();
+        }
         if(p.protocolVersion==1){
             if(b.secondChord||b.target||b.inversion!=0||
                (b.quality!=ChordQuality::major&&b.quality!=ChordQuality::minor&&b.quality!=ChordQuality::suspended4&&b.quality!=ChordQuality::diminished))reject();
@@ -118,49 +128,75 @@ void chunk(Bytes& b,std::string_view id,const Bytes& data){
 void eot(Bytes& b,unsigned delta){vlq(b,delta);b.insert(b.end(),{0xff,0x2f,0});}
 }
 std::string_view generationGrammar() noexcept {
-    return R"GRAM(root ::= "NEXUS2\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nEND"
+    return R"GRAM(root ::= "NEXUS3\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nEND"
 tempo ::= "60" | "72" | "84" | "96" | "108" | "120" | "132" | "144" | "160"
-bar ::= pc " " mode " " chord " " chord " " pitch " " pitch " " rhythm " " velocity
+bar ::= pc " " mode " " chord " " chord " " rhythm " " velocity " | " h4 " | " h4
 pc ::= [0-9] | "10" | "11"
 mode ::= "M" | "m"
 chord ::= pc " " (triad " " [0-2] | tetrad " " [0-3] | pentad " " [0-4])
 triad ::= "M" | "m" | "s" | "d" | "a" | "t"
 tetrad ::= "7" | "J" | "n" | "h" | "o" | "6" | "x" | "A"
 pentad ::= "9" | "Q" | "z"
-pitch ::= [67] [0-9] | "8" [0-3]
+pitch ::= "48" | "49" | [5-8] [0-9] | "9" [0-5]
+tone ::= pitch | "R"
+h4 ::= pitch ":4" | pitch ":3" " " tone ":1" | pitch ":2" " " a2 | pitch ":1" " " a3 | "R:3 " pitch ":1" | "R:2 " h2 | "R:1 " h3
+h3 ::= pitch ":3" | pitch ":2" " " tone ":1" | pitch ":1" " " a2 | "R:2 " pitch ":1" | "R:1 " h2
+h2 ::= pitch ":2" | pitch ":1" " " tone ":1" | "R:1 " pitch ":1"
+a3 ::= tone ":3" | tone ":2" " " tone ":1" | tone ":1" " " a2
+a2 ::= tone ":2" | tone ":1" " " tone ":1"
 rhythm ::= [0-3]
 velocity ::= "60" | "70" | "80" | "90" | "100" | "110"
 )GRAM";
 }
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){
     if(request.empty()||request.size()>1000)throw std::invalid_argument("Objectif de génération vide ou supérieur à 1000 octets.");
-    std::string p="Create an original four-bar 4/4 MIDI sketch. Output NEXUS2, newline, BPM, newline, four lines with single spaces: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, two melody MIDI pitches 60-83, rhythm 0 sustained/1 quarter/2 offbeat/3 eighths, velocity 60/70/80/90/100/110. Chords last two beats each. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). Use meaningful progressions and optional tonal target changes, resolve dominant chords when appropriate. Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
+    std::string p="Create an original four-bar 4/4 MIDI sketch. Output NEXUS3, newline, BPM, newline, four lines: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, accompaniment rhythm 0-3, velocity 60/70/80/90/100/110, space | space, first melody half, space | space, second melody half. Each chord and melody half lasts two beats (four eighth-note units). In each melody half write 1-4 events separated by spaces, pitch:duration (MIDI 48-95 or R rest, duration 1-4 eighths, total exactly 4, at least one pitch). Use varied phrases, motifs, chord tones, passing notes and stepwise resolutions where appropriate. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
     p+=request;
     // Use existing context guidance, but never treat it as a generated score.
     return musicalPrompt(p,agent,context);
 }
 GenerationPlan parseGenerationPlan(std::string_view output){
-    if(output.size()>512)reject();
+    if(output.size()>1024)reject();
     auto version=take(output,'\n');
     GenerationPlan p;
-    if(version=="NEXUS2")p.protocolVersion=2;
+    if(version=="NEXUS3")p.protocolVersion=3;
+    else if(version=="NEXUS2")p.protocolVersion=2;
     else if(version!="NEXUS1")reject();
     p.bpm=number(take(output,'\n'));
     for(auto& b:p.bars){
         auto line=take(output,'\n');
-        if(p.protocolVersion==2){
+        if(p.protocolVersion>=2){
             auto tonic=number(take(line,' '));auto mode=take(line,' ');
             if(mode!="M"&&mode!="m")reject();
             b.target=TonalTarget{tonic,mode=="m"};
         }
         b.root=number(take(line,' '));b.quality=qualityOf(take(line,' '));
-        if(p.protocolVersion==2){
+        if(p.protocolVersion>=2){
             b.inversion=number(take(line,' '));
             auto root=number(take(line,' '));auto quality=qualityOf(take(line,' '));
             b.secondChord=GeneratedChord{root,quality,number(take(line,' '))};
         }
-        b.melody1=number(take(line,' '));b.melody2=number(take(line,' '));
-        b.rhythm=number(take(line,' '));b.velocity=number(line);
+        if(p.protocolVersion<3){
+            b.melody1=number(take(line,' '));b.melody2=number(take(line,' '));
+            b.rhythm=number(take(line,' '));b.velocity=number(line);
+        }else{
+            b.rhythm=number(take(line,' '));b.velocity=number(take(line,' '));
+            if(take(line,' ')!="|")reject();
+            auto split=line.find(" | ");if(split==std::string_view::npos)reject();
+            std::array<std::string_view,2> halves{line.substr(0,split),line.substr(split+3)};
+            for(std::size_t h=0;h<halves.size();++h){
+                auto text=halves[h];
+                while(!text.empty()){
+                    auto space=text.find(' ');
+                    auto event=space==std::string_view::npos?text:take(text,' ');
+                    if(space==std::string_view::npos)text={};
+                    else if(text.empty())reject();
+                    auto pitch=take(event,':');
+                    b.melody[h].push_back({pitch=="R"?-1:number(pitch),number(event)});
+                    if(b.melody[h].size()>4)reject();
+                }
+            }
+        }
     }
     if(output!="END")reject();
     validate(p);return p;
@@ -189,7 +225,70 @@ std::string generatedHarmonySummary(const GenerationPlan& p){
         };
         report({b.root,b.quality,b.inversion});if(b.secondChord){s<<" /";report(*b.secondChord);}s<<" ;";
     }
-    if(p.protocolVersion==2)s<<"\nTonal target changes (not confirmed modulations): "<<targetChanges<<"; V-I/i root-motion candidates: "<<cadenceCandidates<<".";
+    if(p.protocolVersion>=2)s<<"\nTonal target changes (not confirmed modulations): "<<targetChanges<<"; V-I/i root-motion candidates: "<<cadenceCandidates<<".";
+    return s.str();
+}
+GeneratedMelodyAnalysis analyzeGeneratedMelody(const GenerationPlan& p){
+    validate(p);GeneratedMelodyAnalysis a;
+    if(p.protocolVersion!=3)return a;
+    struct Half {const std::vector<GeneratedMelodyEvent>* events;unsigned mask;};
+    std::vector<Half> halves;
+    for(const auto& b:p.bars){
+        const std::array<GeneratedChord,2> cs{{{b.root,b.quality,b.inversion},*b.secondChord}};
+        for(std::size_t h=0;h<2;++h){
+            auto shape=spec(cs[h].quality);unsigned mask=0;
+            for(std::size_t i=0;i<shape.count;++i)mask|=1u<<((cs[h].root+shape.intervals[i])%12);
+            halves.push_back({&b.melody[h],mask});
+        }
+    }
+    auto member=[](int pitch,unsigned mask){return pitch>=0&&(mask&(1u<<(pitch%12)));};
+    auto step=[](int delta){return std::abs(delta)==1||std::abs(delta)==2;};
+    int previous=-1;
+    for(std::size_t h=0;h<halves.size();++h){
+        const auto& es=*halves[h].events;auto mask=halves[h].mask;
+        for(std::size_t i=0;i<es.size();++i){
+            auto pitch=es[i].pitch;
+            if(pitch<0){++a.rests;previous=-1;continue;}
+            ++a.notes;a.lowest=a.lowest<0?pitch:std::min(a.lowest,pitch);a.highest=std::max(a.highest,pitch);
+            if(member(pitch,mask))++a.chordTones;else ++a.nonChordTones;
+            if(previous>=0){if(pitch>previous)++a.ascending;else if(pitch<previous)++a.descending;else ++a.repeated;}
+            previous=pitch;
+            if(i>=1&&es[i-1].pitch>=0&&!member(es[i-1].pitch,mask)&&member(pitch,mask)&&step(pitch-es[i-1].pitch))
+                ++a.stepResolutions;
+            if(i>=2&&es[i-2].pitch>=0&&es[i-1].pitch>=0&&member(es[i-2].pitch,mask)&&!member(es[i-1].pitch,mask)&&member(pitch,mask)){
+                int d1=es[i-1].pitch-es[i-2].pitch,d2=pitch-es[i-1].pitch;
+                if(step(d1)&&step(d2)&&((d1>0)==(d2>0)))++a.passingCandidates;
+            }
+        }
+        // Compare complete half-phrases by durations, rest positions and pitch
+        // differences. Require at least three pitched events; count one match.
+        if(std::count_if(es.begin(),es.end(),[](auto e){return e.pitch>=0;})<3)continue;
+        bool exact=false,transposed=false;
+        for(std::size_t prior=0;prior<h;++prior){
+            const auto& old=*halves[prior].events;if(old.size()!=es.size())continue;
+            std::optional<int> delta;bool match=true;
+            for(std::size_t i=0;i<es.size();++i){
+                if(es[i].eighths!=old[i].eighths||((es[i].pitch<0)!=(old[i].pitch<0))){match=false;break;}
+                if(es[i].pitch<0)continue;
+                int d=es[i].pitch-old[i].pitch;
+                if(delta&&*delta!=d){match=false;break;}delta=d;
+            }
+            if(match&&delta){if(*delta==0)exact=true;else transposed=true;}
+        }
+        if(exact)++a.exactMotifs;else if(transposed)++a.transposedMotifs;
+    }
+    return a;
+}
+std::string generatedMelodySummary(const GenerationPlan& p){
+    auto a=analyzeGeneratedMelody(p);
+    if(p.protocolVersion<3)return "Melody: legacy alternating-pitch pattern.";
+    std::ostringstream s;
+    s<<"Melody / Mélodie: "<<a.notes<<" notes, "<<a.rests<<" rests; MIDI "<<a.lowest<<"-"<<a.highest
+     <<"; chord/non-chord attacks "<<a.chordTones<<"/"<<a.nonChordTones
+     <<"; step-resolution candidates "<<a.stepResolutions<<", passing candidates "<<a.passingCandidates
+     <<"; exact/transposed half-phrase motifs "<<a.exactMotifs<<"/"<<a.transposedMotifs
+     <<"; up/down/repeated intervals "<<a.ascending<<"/"<<a.descending<<"/"<<a.repeated
+     <<". Symbolic observations, not musical-quality scores.";
     return s.str();
 }
 GeneratedMusic renderGeneration(const GenerationPlan& p){
@@ -218,11 +317,22 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
         }else{
             emitChord(first,base,barTicks/2);emitChord(*b.secondChord,base+barTicks/2,barTicks/2);
         }
-        const int count=b.rhythm==0?2:b.rhythm==3?8:4;
-        const int step=barTicks/count;
-        for(int m=0;m<count;++m){
-            int offset=b.rhythm==2?ppq/2:0;
-            add(m%2==0?b.melody1:b.melody2,v,base+m*step+offset,b.rhythm==2?ppq/2-20:step-20,3,3,0);
+        if(p.protocolVersion==3){
+            for(std::size_t h=0;h<2;++h){
+                int tick=base+static_cast<int>(h)*barTicks/2;
+                for(auto e:b.melody[h]){
+                    const int length=e.eighths*(ppq/2);
+                    if(e.pitch>=0)add(e.pitch,v,tick,length,3,3,0);
+                    tick+=length;
+                }
+            }
+        }else{
+            const int count=b.rhythm==0?2:b.rhythm==3?8:4;
+            const int step=barTicks/count;
+            for(int m=0;m<count;++m){
+                int offset=b.rhythm==2?ppq/2:0;
+                add(m%2==0?b.melody1:b.melody2,v,base+m*step+offset,b.rhythm==2?ppq/2-20:step-20,3,3,0);
+            }
         }
         // Fixed percussion accompaniment selected by the neural rhythm code.
         for(int beat=0;beat<4;++beat){

@@ -58,8 +58,8 @@ int main(){
     bad=plan;bad.bars[0].target->tonic=12;rejects([&]{renderGeneration(bad);});
     auto invalid=source;invalid.replace(invalid.find("J 1"),3,"J 4");rejects([&]{parseGenerationPlan(invalid);});
     invalid=source;invalid.replace(invalid.find("0 M"),3,"0 X");rejects([&]{parseGenerationPlan(invalid);});
-    assert(generationGrammar().find("NEXUS2")!=std::string_view::npos);
-    assert(generationPrompt("Accords enrichis en do majeur","nexus").find("NEXUS2")!=std::string::npos);
+    assert(generationGrammar().find("NEXUS3")!=std::string_view::npos);
+    assert(generationPrompt("Accords enrichis en do majeur","nexus").find("NEXUS3")!=std::string::npos);
     const auto legacy=parseGenerationPlan("NEXUS1\n120\n0 M 60 64 0 90\n5 m 65 68 1 80\n7 s 67 72 2 100\n11 d 71 83 3 110\nEND");
     assert(legacy.protocolVersion==1&&!legacy.bars[0].secondChord);
     const auto legacyMusic=renderGeneration(legacy);
