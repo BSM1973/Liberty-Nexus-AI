@@ -10,7 +10,7 @@
 #include <bit>
 namespace nexus {
 namespace {
-constexpr int ppq=480,barTicks=4*ppq,totalTicks=4*barTicks;
+constexpr int ppq=480,barTicks=4*ppq,totalTicks=4*barTicks,arrangedTicks=16*barTicks;
 constexpr std::array<int,9> tempos{60,72,84,96,108,120,132,144,160};
 constexpr std::array<int,6> velocities{60,70,80,90,100,110};
 template<class T,std::size_t N> bool contains(const std::array<T,N>& choices,T value){
@@ -60,9 +60,31 @@ ChordQuality qualityOf(std::string_view code){
 void validateChord(GeneratedChord c){
     if(c.root<0||c.root>11||c.inversion<0||static_cast<std::size_t>(c.inversion)>=spec(c.quality).count)reject();
 }
+constexpr std::array<char,6> roleCodes{'I','V','P','C','B','O'};
+constexpr std::array<std::string_view,6> roleNames{"Intro","Verse","Pre-Chorus","Chorus","Bridge","Outro"};
+std::size_t roleIndex(SectionRole role){
+    const auto i=static_cast<std::size_t>(role);
+    if(i>=roleNames.size())reject();
+    return i;
+}
+SectionRole parseRole(std::string_view code){
+    if(code.size()!=1)reject();
+    auto i=std::find(roleCodes.begin(),roleCodes.end(),code.front());
+    if(i==roleCodes.end())reject();
+    return static_cast<SectionRole>(i-roleCodes.begin());
+}
+int hexDigit(char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;reject();}
 void validate(const GenerationPlan& p){
-    if(!contains(tempos,p.bpm)||(p.protocolVersion!=1&&p.protocolVersion!=2&&p.protocolVersion!=3&&p.protocolVersion!=4))reject();
-    for(auto b:p.bars){
+    if(!contains(tempos,p.bpm)||(p.protocolVersion<1||p.protocolVersion>5))reject();
+    if(p.protocolVersion==5){
+        if(!p.arrangement)reject();
+        for(const auto& section:*p.arrangement){
+            (void)roleIndex(section.role);
+            if(section.energy<0||section.energy>2)reject();
+            for(auto cell:section.cells)if(cell.sourceBar<0||cell.sourceBar>3||cell.layers<1||cell.layers>15)reject();
+        }
+    }else if(p.arrangement)reject();
+    for(const auto& b:p.bars){
         if(b.melody1<60||b.melody1>83||b.melody2<60||b.melody2>83||
            b.rhythm<0||b.rhythm>3||!contains(velocities,b.velocity))reject();
         validateChord({b.root,b.quality,b.inversion});
@@ -76,7 +98,7 @@ void validate(const GenerationPlan& p){
             }
             if(eighths!=4||!pitched)reject();
         }
-        if(p.protocolVersion==4){
+        if(p.protocolVersion>=4){
             if(!b.drums||b.drums->swing<0||b.drums->swing>2)reject();
             bool active=false;
             for(auto d:b.drums->beats){
@@ -139,7 +161,7 @@ void chunk(Bytes& b,std::string_view id,const Bytes& data){
 void eot(Bytes& b,unsigned delta){vlq(b,delta);b.insert(b.end(),{0xff,0x2f,0});}
 }
 std::string_view generationGrammar() noexcept {
-    return R"GRAM(root ::= "NEXUS4\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nEND"
+    return R"GRAM(root ::= "NEXUS5\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nFORM\n" section "\n" section "\n" section "\n" section "\nEND"
 tempo ::= "60" | "72" | "84" | "96" | "108" | "120" | "132" | "144" | "160"
 bar ::= pc " " mode " " chord " " chord " " rhythm " " velocity " | " h4 " | " h4 " | " swing " " drumbar
 pc ::= [0-9] | "10" | "11"
@@ -162,13 +184,17 @@ dyn ::= [0-2]
 beat ::= hex hex hex hex dyn
 active ::= nz hex hex hex dyn | "0" nz hex hex dyn | "00" nz hex dyn | "000" nz dyn
 drumbar ::= active " " beat " " beat " " beat | beat " " active " " beat " " beat | beat " " beat " " active " " beat | beat " " beat " " beat " " active
+section ::= role " " energy " " cell " " cell " " cell " " cell
+role ::= [IVPCBO]
+energy ::= [0-2]
+cell ::= [1-4] nz
 rhythm ::= [0-3]
 velocity ::= "60" | "70" | "80" | "90" | "100" | "110"
 )GRAM";
 }
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){
     if(request.empty()||request.size()>1000)throw std::invalid_argument("Objectif de génération vide ou supérieur à 1000 octets.");
-    std::string p="Create an original four-bar 4/4 MIDI sketch. Output NEXUS4, newline, BPM, newline, four lines: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, accompaniment rhythm 0-3, velocity 60/70/80/90/100/110, space | space, first melody half, space | space, second melody half, space | space, swing digit 0 straight/1 light/2 strong, then four five-character beat codes separated by spaces. Each beat code is four lowercase hex masks (kick, snare, closed hat, low tom) then dynamics digit (0 normal, 1 accent, 2 ghost snare). Mask bits 1,2,4,8 are sixteenth positions 1,e,&,a; combine bits (f=all, 0=silent). Example 10500 = kick on 1, no snare, hats on 1 and &, no tom, normal. 04002 = ghost snare on &, other lanes silent. At least one drum hit per bar. Vary patterns, syncopations and tom fills. Bass rhythm 0=sustained, 1/2=quarter pulses, 3=kick-linked within chord boundaries. Each chord and melody half lasts two beats (four eighth-note units). In each melody half write 1-4 events separated by spaces, pitch:duration (MIDI 48-95 or R rest, duration 1-4 eighths, total exactly 4, at least one pitch). Use varied phrases, motifs, chord tones, passing notes and stepwise resolutions where appropriate. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
+    std::string p="Create an original sixteen-bar 4/4 arrangement from four generated source bars. Output NEXUS5, newline, BPM, newline, four source lines: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, accompaniment rhythm 0-3, velocity 60/70/80/90/100/110, space | space, first melody half, space | space, second melody half, space | space, swing digit 0 straight/1 light/2 strong, then four five-character beat codes separated by spaces. Each beat code is four lowercase hex masks (kick, snare, closed hat, low tom) then dynamics digit (0 normal, 1 accent, 2 ghost snare). Mask bits 1,2,4,8 are sixteenth positions 1,e,&,a; combine bits (f=all, 0=silent). Example 10500 = kick on 1, no snare, hats on 1 and &, no tom, normal. 04002 = ghost snare on &, other lanes silent. At least one drum hit per bar. Vary patterns, syncopations and tom fills. Bass rhythm 0=sustained, 1/2=quarter pulses, 3=kick-linked within chord boundaries. Each chord and melody half lasts two beats (four eighth-note units). In each melody half write 1-4 events separated by spaces, pitch:duration (MIDI 48-95 or R rest, duration 1-4 eighths, total exactly 4, at least one pitch). Use varied phrases, motifs, chord tones, passing notes and stepwise resolutions where appropriate. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). After four source bars write FORM on its own line, then four section lines (each four bars). Each line: role I intro/V verse/P prechorus/C chorus/B bridge/O outro, energy 0 soft/1 normal/2 strong, then four two-character cells separated by spaces. Each cell: source bar 1-4 then nonzero lowercase hex layer mask (1 chords, 2 bass, 4 melody, 8 drums; combine, f all). Example I 0 11 21 3b 4f builds layers. Vary order, density and energy; use contrasting sections and returns. Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
     p+=request;
     // Use existing context guidance, but never treat it as a generated score.
     return musicalPrompt(p,agent,context);
@@ -177,7 +203,8 @@ GenerationPlan parseGenerationPlan(std::string_view output){
     if(output.size()>1024)reject();
     auto version=take(output,'\n');
     GenerationPlan p;
-    if(version=="NEXUS4")p.protocolVersion=4;
+    if(version=="NEXUS5")p.protocolVersion=5;
+    else if(version=="NEXUS4")p.protocolVersion=4;
     else if(version=="NEXUS3")p.protocolVersion=3;
     else if(version=="NEXUS2")p.protocolVersion=2;
     else if(version!="NEXUS1")reject();
@@ -203,15 +230,14 @@ GenerationPlan parseGenerationPlan(std::string_view output){
             if(take(line,' ')!="|")reject();
             auto split=line.find(" | ");if(split==std::string_view::npos)reject();
             auto second=line.substr(split+3);
-            if(p.protocolVersion==4){
+            if(p.protocolVersion>=4){
                 auto end=second.find(" | ");if(end==std::string_view::npos)reject();
                 auto drumText=second.substr(end+3);second=second.substr(0,end);
                 GeneratedDrums drums;drums.swing=number(take(drumText,' '));
-                auto hex=[](char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;reject();};
                 for(std::size_t i=0;i<4;++i){
                     auto code=i<3?take(drumText,' '):drumText;
                     if(code.size()!=5||code[4]<'0'||code[4]>'2')reject();
-                    drums.beats[i]={hex(code[0]),hex(code[1]),hex(code[2]),hex(code[3]),code[4]-'0'};
+                    drums.beats[i]={hexDigit(code[0]),hexDigit(code[1]),hexDigit(code[2]),hexDigit(code[3]),code[4]-'0'};
                 }
                 b.drums=drums;
             }
@@ -229,6 +255,20 @@ GenerationPlan parseGenerationPlan(std::string_view output){
                 }
             }
         }
+    }
+    if(p.protocolVersion==5){
+        if(take(output,'\n')!="FORM")reject();
+        std::array<GeneratedSection,4> sections{};
+        for(auto& section:sections){
+            auto line=take(output,'\n');
+            section.role=parseRole(take(line,' '));section.energy=number(take(line,' '));
+            for(std::size_t i=0;i<4;++i){
+                auto cell=i<3?take(line,' '):line;
+                if(cell.size()!=2||cell[0]<'1'||cell[0]>'4')reject();
+                section.cells[i]={cell[0]-'1',hexDigit(cell[1])};
+            }
+        }
+        p.arrangement=sections;
     }
     if(output!="END")reject();
     validate(p);return p;
@@ -325,7 +365,7 @@ std::string generatedMelodySummary(const GenerationPlan& p){
 }
 GeneratedRhythmAnalysis analyzeGeneratedRhythm(const GenerationPlan& p){
     validate(p);GeneratedRhythmAnalysis a;
-    if(p.protocolVersion!=4)return a;
+    if(p.protocolVersion<4)return a;
     std::optional<GeneratedDrums> previous;
     for(const auto& b:p.bars){
         const auto& d=*b.drums;bool changed=previous&&previous->swing!=d.swing;
@@ -360,6 +400,36 @@ std::string generatedRhythmSummary(const GenerationPlan& p){
      <<"; bar-to-bar changes "<<a.patternChanges<<". Symbolic observations, not groove-quality scores.";
     return s.str();
 }
+GeneratedArrangementAnalysis analyzeGeneratedArrangement(const GenerationPlan& p){
+    validate(p);GeneratedArrangementAnalysis a;
+    if(!p.arrangement)return a;
+    unsigned roles=0,sources=0;int previous=0;
+    for(const auto& section:*p.arrangement){
+        ++a.sections;roles|=1u<<roleIndex(section.role);
+        for(auto cell:section.cells){
+            ++a.bars;sources|=1u<<cell.sourceBar;
+            if(previous&&previous!=cell.layers)++a.layerChanges;
+            previous=cell.layers;
+            for(std::size_t i=0;i<4;++i)if(cell.layers&(1<<i))++a.activeBars[i];
+        }
+    }
+    a.distinctRoles=std::popcount(roles);a.distinctSources=std::popcount(sources);
+    return a;
+}
+std::string generatedArrangementSummary(const GenerationPlan& p){
+    const auto a=analyzeGeneratedArrangement(p);
+    if(!p.arrangement)return "Arrangement: 4 mesures / bars.";
+    std::ostringstream s;s<<"Arrangement: "<<a.bars<<" mesures / bars; ";
+    for(std::size_t i=0;i<4;++i){
+        if(i)s<<" / ";
+        s<<roleNames[roleIndex((*p.arrangement)[i].role)]<<" ("<<i*4+1<<"-"<<i*4+4<<")";
+    }
+    s<<"\nMotifs distincts / sources: "<<a.distinctSources
+     <<"; changements de couches / layer changes: "<<a.layerChanges
+     <<"; mesures actives accords/basse/mélodie/batterie: ";
+    for(std::size_t i=0;i<4;++i){if(i)s<<"/";s<<a.activeBars[i];}
+    return s.str();
+}
 GeneratedMusic renderGeneration(const GenerationPlan& p){
     validate(p);GeneratedMusic music;music.bpm=p.bpm;
     auto add=[&](int pitch,int velocity,int start,int length,int channel,int track,int program){
@@ -373,7 +443,7 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
             auto notes=voicing(chord,previousVoicing);
             for(auto pitch:notes)add(pitch,v-8,start,length,1,1,0);
             previousVoicing=std::move(notes);
-            if(p.protocolVersion==4&&b.rhythm==3){
+            if(p.protocolVersion>=4&&b.rhythm==3){
                 std::vector<int> attacks{start};
                 for(int beat=0;beat<4;++beat)for(int slot=0;slot<4;++slot){
                     if(!(b.drums->beats[beat].kick&(1<<slot)))continue;
@@ -416,7 +486,7 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
                 add(m%2==0?b.melody1:b.melody2,v,base+m*step+offset,b.rhythm==2?ppq/2-20:step-20,3,3,0);
             }
         }
-        if(p.protocolVersion==4){
+        if(p.protocolVersion>=4){
             for(int beat=0;beat<4;++beat){
                 auto d=b.drums->beats[beat];
                 for(int slot=0;slot<4;++slot){
@@ -435,16 +505,43 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
             add(42,v-20,base+beat*ppq+ppq/2,80,10,4,-1);
         }
     }
+    if(p.arrangement){
+        const auto sources=std::move(music.notes);music.notes.clear();music.endTick=arrangedTicks;
+        int targetBar=0;
+        for(const auto& section:*p.arrangement){
+            music.sections.push_back({section.role,targetBar*barTicks});
+            for(auto cell:section.cells){
+                const int start=cell.sourceBar*barTicks,end=start+barTicks;
+                for(auto n:sources){
+                    if(n.start<start||n.start>=end||!(cell.layers&(1<<(n.track-1))))continue;
+                    n.start=n.start-start+targetBar*barTicks;
+                    n.velocity=std::clamp(n.velocity+(section.energy-1)*12,1,127);
+                    music.notes.push_back(n);
+                }
+                ++targetBar;
+            }
+        }
+    }
     return music;
 }
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic& music){
-    if(music.ppq!=ppq||music.endTick!=totalTicks||!contains(tempos,music.bpm)||music.notes.empty()||music.notes.size()>392)reject();
+    const bool arranged=!music.sections.empty();
+    const int duration=arranged?arrangedTicks:totalTicks;
+    if(music.ppq!=ppq||music.endTick!=duration||!contains(tempos,music.bpm)||music.notes.empty()||
+       music.notes.size()>(arranged?1568:392))reject();
+    if(arranged){
+        if(music.sections.size()!=4)reject();
+        for(std::size_t i=0;i<4;++i){
+            (void)roleIndex(music.sections[i].role);
+            if(music.sections[i].tick!=static_cast<std::int64_t>(i)*4*barTicks)reject();
+        }
+    }
     struct Event{int tick,kind,pitch,velocity;};
     std::array<std::vector<Event>,4> events;
     constexpr std::array<int,4> channels{1,2,3,10},programs{0,33,0,-1};
     for(auto n:music.notes){
         if(n.track<1||n.track>4||n.pitch<0||n.pitch>127||n.velocity<1||n.velocity>127||
-           n.start<0||n.start>=totalTicks||n.duration<=0||n.duration>totalTicks-n.start)reject();
+           n.start<0||n.start>=duration||n.duration<=0||n.duration>duration-n.start)reject();
         auto i=static_cast<std::size_t>(n.track-1);
         if(n.channel!=channels[i]||n.program!=programs[i])reject();
         events[i].push_back({static_cast<int>(n.start),1,n.pitch,n.velocity});
@@ -452,10 +549,18 @@ std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic& music){
     }
     Bytes out,header;be(header,1,2);be(header,5,2);be(header,ppq,2);chunk(out,"MThd",header);
     Bytes conductor{0,0xff,0x51,3};be(conductor,60000000u/static_cast<unsigned>(music.bpm),3);
-    conductor.insert(conductor.end(),{0,0xff,0x58,4,4,2,24,8});eot(conductor,totalTicks);chunk(out,"MTrk",conductor);
+    conductor.insert(conductor.end(),{0,0xff,0x58,4,4,2,24,8});
+    int markerTick=0;
+    for(auto marker:music.sections){
+        auto name=roleNames[roleIndex(marker.role)];
+        vlq(conductor,static_cast<unsigned>(marker.tick-markerTick));markerTick=static_cast<int>(marker.tick);
+        conductor.insert(conductor.end(),{0xff,0x06,static_cast<std::uint8_t>(name.size())});
+        conductor.insert(conductor.end(),name.begin(),name.end());
+    }
+    eot(conductor,duration-markerTick);chunk(out,"MTrk",conductor);
     constexpr std::array<std::string_view,4> names{"Chords","Bass","Melody","Drums"};
     for(std::size_t i=0;i<events.size();++i){
-        auto& ev=events[i];if(ev.empty())reject();
+        auto& ev=events[i];if(ev.empty()&&!arranged)reject();
         std::sort(ev.begin(),ev.end(),[](auto a,auto b){return std::tuple{a.tick,a.kind,a.pitch,a.velocity}<std::tuple{b.tick,b.kind,b.pitch,b.velocity};});
         Bytes t{0,0xff,3,static_cast<std::uint8_t>(names[i].size())};
         t.insert(t.end(),names[i].begin(),names[i].end());
@@ -467,7 +572,7 @@ std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic& music){
             vlq(t,e.tick-last);last=e.tick;
             t.insert(t.end(),{static_cast<std::uint8_t>((e.kind?0x90:0x80)+channels[i]-1),static_cast<std::uint8_t>(e.pitch),static_cast<std::uint8_t>(e.velocity)});
         }
-        eot(t,totalTicks-last);chunk(out,"MTrk",t);
+        eot(t,duration-last);chunk(out,"MTrk",t);
     }
     return out;
 }

@@ -25,15 +25,21 @@ struct GenerationBar {
     std::array<std::vector<GeneratedMelodyEvent>,2> melody;
     std::optional<GeneratedDrums> drums;
 };
+enum class SectionRole { intro, verse, preChorus, chorus, bridge, outro };
+struct ArrangementCell { int sourceBar=0, layers=15; }; // zero-based source, chords/bass/melody/drums bits 1/2/4/8
+struct GeneratedSection { SectionRole role=SectionRole::verse;int energy=1;std::array<ArrangementCell,4> cells{}; };
+struct GeneratedSectionMarker { SectionRole role;std::int64_t tick; };
 struct GenerationPlan {
     int bpm=120;
     std::array<GenerationBar,4> bars{};
     int protocolVersion=1;
+    std::optional<std::array<GeneratedSection,4>> arrangement;
 };
 struct GeneratedMusic {
     std::vector<MusicalNote> notes;
     int bpm=120,ppq=480;
     std::int64_t endTick=7680;
+    std::vector<GeneratedSectionMarker> sections;
 };
 std::string_view generationGrammar() noexcept;
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context={});
@@ -51,6 +57,12 @@ struct GeneratedRhythmAnalysis {
 };
 GeneratedRhythmAnalysis analyzeGeneratedRhythm(const GenerationPlan&);
 std::string generatedRhythmSummary(const GenerationPlan&);
+struct GeneratedArrangementAnalysis {
+    std::size_t bars=0,sections=0,distinctRoles=0,distinctSources=0,layerChanges=0;
+    std::array<std::size_t,4> activeBars{};
+};
+GeneratedArrangementAnalysis analyzeGeneratedArrangement(const GenerationPlan&);
+std::string generatedArrangementSummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }

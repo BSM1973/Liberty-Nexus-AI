@@ -54,6 +54,6 @@ int main(){
     invalid=source;invalid.replace(invalid.find("60:1"),4,"R:4");rejects([&]{parseGenerationPlan(invalid);});
     invalid=source;invalid.replace(invalid.find(" | "),3,"  | ");rejects([&]{parseGenerationPlan(invalid);});
     rejects([&]{parseGenerationPlan(source.substr(0,source.size()-1));});
-    assert(generationGrammar().find("NEXUS4")!=std::string_view::npos);
+    assert(generationGrammar().find("NEXUS5")!=std::string_view::npos);
     assert(generationPrompt("Phrase mélodique avec silences","composer").find("pitch:duration")!=std::string::npos);
 }
