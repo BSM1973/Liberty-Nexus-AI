@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/neural-benchmark.yml'
       - 'tools/neural_benchmark.py'
+      - 'tools/test_neural_benchmark.py'
       - 'tests/gguf_qualification.cpp'
       - 'src/core/GgufModel.cpp'
       - 'src/core/ResourceCache.cpp'
@@ -25,34 +26,42 @@ permissions:
   contents: read
 jobs:
   benchmark:
-    timeout-minutes: 65
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15
             mode: cpu
+            profile: ci-short
           - os: macos-15
             mode: auto
+            profile: ci-context
+          - os: macos-15
+            mode: auto
+            profile: ci-generation
           - os: windows-2022
             mode: cpu
+            profile: ci-short
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Test benchmark report gates
+        run: python tools/test_neural_benchmark.py
       - name: Download and verify official GGUF
         run: python tools/neural_benchmark.py download
       - name: Configure
         run: cmake -S . -B build -DNEXUS_ENABLE_LLAMA=ON -DNEXUS_BUILD_PLUGIN=OFF -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --target nexus_gguf_qualification --parallel 2
-      - name: Execute actual model (short CI profile)
-        run: python tools/neural_benchmark.py run ${{ matrix.mode }}
+      - name: Execute actual model (required CI stage)
+        run: python tools/neural_benchmark.py run ${{ matrix.mode }} ${{ matrix.profile }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: neural-benchmark-${{ matrix.os }}-${{ matrix.mode }}
+          name: neural-benchmark-${{ matrix.os }}-${{ matrix.mode }}-${{ matrix.profile }}
           path: benchmark-report.txt
           if-no-files-found: warn

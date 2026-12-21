@@ -29,14 +29,20 @@ unsigned long long peakBytes(){
 int main(int argc,char** argv){
  std::cout << std::unitbuf;
  if(argc!=3&&argc!=4)return 2;
- const bool shortRun=argc==4&&std::string_view(argv[3])=="ci-short";
- if(argc==4&&!shortRun)return 2;
+ const std::string_view profile=argc==4?argv[3]:"full";
+ const bool shortRun=profile!="full";
+ const bool contextRun=profile!="ci-generation";
+ const bool generationRun=profile!="ci-context";
+ if(profile!="full"&&profile!="ci-short"&&profile!="ci-context"&&profile!="ci-generation")return 2;
  std::string mode=argv[2];if(mode!="cpu"&&mode!="auto")return 2;
  try{
  auto cancel=std::make_shared<std::atomic_bool>(false);
+ const auto compute=mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic;
+ std::cout<<"profile="<<profile<<" mode="<<mode<<" gpu_supported="<<nexus::gpuOffloadAvailable()<<"\n";
+ if(contextRun){
  size_t tokens=0;double first=0;Clock::time_point start;
- auto model=nexus::makeGgufModel(cancel,[&](std::string_view){if(++tokens==1)first=seconds(start);},mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic,shortRun?16:256);
- std::cout<<"profile="<<(shortRun?"ci-short":"full")<<" max_tokens="<<(shortRun?16:256)<<"\n";
+ auto model=nexus::makeGgufModel(cancel,[&](std::string_view){if(++tokens==1)first=seconds(start);},compute,shortRun?16:256);
+ std::cout<<"max_tokens="<<(shortRun?16:256)<<"\n";
  std::cout<<"LOAD_START\n";
  auto t=Clock::now();model->load(std::filesystem::u8path(argv[1]));
  std::cout<<"mode="<<mode<<" gpu_supported="<<nexus::gpuOffloadAvailable()<<" load_s="<<seconds(t)<<"\n";
@@ -112,8 +118,27 @@ int main(int argc,char** argv){
  if(lockContextual)std::cout<<"MUSICAL_FINAL_LOCK_GENERATION_PASS\n";
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
  }
- {
-    auto gen=nexus::makeGgufGenerationModel(cancel,mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic);
+ cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}
+ if(!rejected)throw std::runtime_error("Cancellation failed");
+ model.reset();
+ auto mid=std::make_shared<std::atomic_bool>(false);
+ size_t midTokens=0;
+ auto interruptible=nexus::makeGgufModel(mid,[&](std::string_view){++midTokens;mid->store(true);},compute,16);
+ interruptible->load(std::filesystem::u8path(argv[1]));
+ rejected=false;try{interruptible->infer("Suggest three chords in C major.","composer");}catch(const std::exception&){rejected=true;}
+ if(!rejected||midTokens!=1)throw std::runtime_error("Mid-generation cancellation failed");
+ mid->store(false);
+ rejected=false;try{interruptible->load(std::filesystem::path{});}catch(const std::exception&){rejected=true;}
+ if(!rejected)throw std::runtime_error("Invalid model reload accepted");
+ rejected=false;try{interruptible->infer("Test stale model","composer");}catch(const std::exception&){rejected=true;}
+ if(!rejected||midTokens!=1)throw std::runtime_error("Previous model retained after failed reload");
+ std::cout<<"FAILED_RELOAD_PASS; MID_CANCEL_PASS; PRE_CANCEL_PASS; CONTEXT_STAGE_PASS\n";
+ }
+ if(generationRun){
+    cancel->store(false);
+    std::cout<<"NEURAL_SCORE_GENERATION_START\n";
+    const auto generationStart=Clock::now();
+    auto gen=nexus::makeGgufGenerationModel(cancel,compute);
     gen->load(std::filesystem::u8path(argv[1]));
     auto plan=nexus::parseGenerationPlan(gen->infer(nexus::generationPrompt("Original four-bar C minor sketch, 120 BPM, enriched chords and inversions, varied melodic phrase with rests and passing notes.","composer"),"composer"));
     if(plan.protocolVersion!=3)throw std::runtime_error("Neural melodic protocol mismatch");
@@ -137,21 +162,8 @@ int main(int argc,char** argv){
     auto context=nexus::analyzeMusic(generated.notes,generated.ppq,gm,{},gt);
     if(midiBytes.size()<100||context.arrangement.laneCount!=4||context.endTick!=7680)
         throw std::runtime_error("Neural MIDI generation mismatch");
-    std::cout<<"NEURAL_MELODIC_GENERATION_PASS; NEURAL_HARMONIC_GENERATION_PASS; NEURAL_MIDI_GENERATION_PASS notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<"\n";
+    std::cout<<"NEURAL_MELODIC_GENERATION_PASS; NEURAL_HARMONIC_GENERATION_PASS; NEURAL_MIDI_GENERATION_PASS notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<" elapsed_s="<<seconds(generationStart)<<" peak_process_bytes="<<peakBytes()<<"\n";
  }
- cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}
- if(!rejected)throw std::runtime_error("Cancellation failed");
- auto mid=std::make_shared<std::atomic_bool>(false);
- size_t midTokens=0;
- auto interruptible=nexus::makeGgufModel(mid,[&](std::string_view){++midTokens;mid->store(true);},mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic,16);
- interruptible->load(std::filesystem::u8path(argv[1]));
- rejected=false;try{interruptible->infer("Suggest three chords in C major.","composer");}catch(const std::exception&){rejected=true;}
- if(!rejected||midTokens!=1)throw std::runtime_error("Mid-generation cancellation failed");
- mid->store(false);
- rejected=false;try{interruptible->load(std::filesystem::path{});}catch(const std::exception&){rejected=true;}
- if(!rejected)throw std::runtime_error("Invalid model reload accepted");
- rejected=false;try{interruptible->infer("Test stale model","composer");}catch(const std::exception&){rejected=true;}
- if(!rejected||midTokens!=1)throw std::runtime_error("Previous model retained after failed reload");
- std::cout<<"FAILED_RELOAD_PASS; MID_CANCEL_PASS; PRE_CANCEL_PASS; GENERATION_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
+ std::cout<<"BENCHMARK_STAGE_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

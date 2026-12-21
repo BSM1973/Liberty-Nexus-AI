@@ -1,0 +1,37 @@
+import unittest
+from neural_benchmark import CONTEXT_MARKERS, GENERATION_MARKERS, report_passes
+
+
+class BenchmarkGateTests(unittest.TestCase):
+    def report(self, profile):
+        tokens = "tokens_per_s=0.16\n" * 12 if profile != "ci-generation" else ""
+        markers = {"BENCHMARK_STAGE_PASS"}
+        if profile != "ci-generation":
+            markers |= CONTEXT_MARKERS
+        if profile != "ci-context":
+            markers |= GENERATION_MARKERS
+        return tokens + "; ".join(sorted(markers)) + "\noffloaded 29/29 layers to GPU\n"
+
+    def test_profiles(self):
+        for profile in ("ci-short", "ci-context", "ci-generation"):
+            with self.subTest(profile=profile):
+                report = self.report(profile)
+                self.assertTrue(report_passes(report, 0, "auto", profile))
+                self.assertFalse(report_passes(report, 124, "auto", profile))
+                self.assertFalse(report_passes(report + "BENCHMARK_TIMEOUT", 0, "auto", profile))
+                self.assertFalse(report_passes(report.replace("BENCHMARK_STAGE_PASS", ""), 0, "auto", profile))
+                self.assertFalse(report_passes(report.replace("offloaded 29/29", "offloaded 0/29"), 0, "auto", profile))
+                self.assertTrue(report_passes(report.replace("offloaded 29/29", "offloaded 0/29"), 0, "cpu", profile))
+                required = (CONTEXT_MARKERS if profile != "ci-generation" else set()) | (GENERATION_MARKERS if profile != "ci-context" else set())
+                for marker in required:
+                    self.assertFalse(report_passes(report.replace(marker, ""), 0, "auto", profile))
+
+    def test_wrong_workload(self):
+        self.assertFalse(report_passes(self.report("ci-context"), 0, "auto", "ci-short"))
+        self.assertFalse(report_passes(self.report("ci-generation"), 0, "auto", "ci-context"))
+        self.assertFalse(report_passes(self.report("ci-context").replace("tokens_per_s=", "", 1), 0, "auto", "ci-context"))
+        self.assertFalse(report_passes(self.report("ci-generation") + "tokens_per_s=1", 0, "auto", "ci-generation"))
+
+
+if __name__ == "__main__":
+    unittest.main()
