@@ -59,7 +59,7 @@ MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq,std::span
     std::vector<MusicalNote> notes;
     for(auto n:input)if(n.channel!=10)notes.push_back(n);
     out.notes=notes.size();
-    if(notes.empty()){out.style=analyzeStyle(input,out,tempos);return out;}
+    if(notes.empty()){out.style=analyzeStyle(input,out,tempos);out.reasoning=reasonMusically(out);return out;}
     for(const auto& n:notes)if(n.pitch<0||n.pitch>127||n.velocity<1||n.velocity>127||
         n.start<0||n.start>10000000||n.duration<=0||n.duration>10000000-n.start)
         throw std::invalid_argument("Note MIDI invalide.");
@@ -93,12 +93,14 @@ MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq,std::span
     out.harmony=analyzeHarmony(notes,ppq);
     out.melody=analyzeMelody(notes,ppq);
     out.style=analyzeStyle(input,out,tempos);
+    out.reasoning=reasonMusically(out);
     return out;
 }
-std::string musicalSummary(const MusicalContext& c){
+namespace {
+std::string summarize(const MusicalContext& c,unsigned preferredDomains){
     std::ostringstream s;s.imbue(std::locale::classic());
     s<<"MIDI note analysis (not audio): "<<c.notes<<" pitched notes";
-    if(!c.notes)return s.str()+rhythmicSummary(c.rhythm)+arrangementSummary(c.arrangement)+orchestrationSummary(c.orchestration)+expressionSummary(c.expression)+styleSummary(c.style);
+    if(!c.notes)return s.str()+rhythmicSummary(c.rhythm)+arrangementSummary(c.arrangement)+orchestrationSummary(c.orchestration)+expressionSummary(c.expression)+styleSummary(c.style)+reasoningSummary(c.reasoning,preferredDomains);
     s<<", "<<c.onsets<<" onset groups, "<<c.offQuarterOnsets<<" off quarter grid (not a syncopation estimate), pitch range MIDI "<<c.lowest<<"-"<<c.highest
      <<", duration "<<c.endTick<<" ticks at "<<c.ppq<<" PPQ.";
     if(c.monophonic)s<<" Monophonic intervals up/down/repeated: "<<c.ascending<<"/"<<c.descending<<"/"<<c.repeated<<".";
@@ -110,15 +112,32 @@ std::string musicalSummary(const MusicalContext& c){
     if(c.chords.empty())s<<" none";
     for(std::size_t i=0;i<std::min<std::size_t>(8,c.chords.size());++i)s<<" "<<c.chords[i].tick<<":"<<c.chords[i].name<<";";
     if(c.chords.size()>8)s<<" (additional observations omitted)";
-    s<<harmonicSummary(c.harmony)<<melodicSummary(c.melody)<<rhythmicSummary(c.rhythm)<<arrangementSummary(c.arrangement)<<orchestrationSummary(c.orchestration)<<expressionSummary(c.expression)<<styleSummary(c.style);
+    s<<harmonicSummary(c.harmony)<<melodicSummary(c.melody)<<rhythmicSummary(c.rhythm)<<arrangementSummary(c.arrangement)<<orchestrationSummary(c.orchestration)<<expressionSummary(c.expression)<<styleSummary(c.style)<<reasoningSummary(c.reasoning,preferredDomains);
     return s.str();
 }
+unsigned reasoningFocus(std::string_view id){
+    if(id=="nexus")return 0;
+    auto agent=AgentRegistry::find(id);
+    if(!agent)return 0;
+    switch(agent->domain){
+    case Domain::composition:return harmonyDomain|melodyDomain;
+    case Domain::arrangement:return arrangementDomain|styleDomain;
+    case Domain::orchestra:return orchestrationDomain;
+    case Domain::rhythm:return rhythmDomain|styleDomain;
+    case Domain::midi:return expressionDomain|rhythmDomain;
+    case Domain::bass:case Domain::guitar:return harmonyDomain|melodyDomain|rhythmDomain;
+    case Domain::mixing:return orchestrationDomain;
+    default:return 0;
+    }
+}
+}
+std::string musicalSummary(const MusicalContext& c){return summarize(c,0);}
 std::string musicalPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){
     if(request.empty()||request.size()>6000)throw std::invalid_argument("Instruction musicale vide ou trop longue.");
     std::string result(request);
     result+="\n\nMusical task guidance: ";result+=focus(agent);
     result+=" Reply in the requested language or the language of the request. Distinguish suggestions from observations. Do not invent audio measurements or claim to edit the DAW.";
-    if(context){result+="\n";result+=musicalSummary(*context);}
+    if(context){result+="\n";result+=summarize(*context,reasoningFocus(agent));}
     else result+=" No MIDI or audio analysis supplied.";
     if(result.size()>8192)throw std::invalid_argument("Contexte musical trop long.");
     return result;

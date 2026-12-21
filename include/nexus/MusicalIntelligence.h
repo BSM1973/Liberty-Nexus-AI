@@ -6,6 +6,7 @@
 #include "nexus/OrchestrationIntelligence.h"
 #include "nexus/ExpressionIntelligence.h"
 #include "nexus/StyleIntelligence.h"
+#include "nexus/MusicalReasoning.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,7 @@ struct MusicalContext {
     OrchestrationAnalysis orchestration;
     ExpressionAnalysis expression;
     StyleAnalysis style;
+    ReasoningAnalysis reasoning;
 };
 MusicalContext analyzeMusic(std::span<const MusicalNote> notes,int ppq,std::span<const MeterSignature> meters={},std::span<const ExpressionEvent> events={},std::span<const TempoEvent> tempos={});
 std::string musicalSummary(const MusicalContext& context);

@@ -74,21 +74,33 @@ int main(int argc,char** argv){
  std::vector<nexus::MusicalNote> dance;
  for(int beat=0;beat<12;++beat){
     dance.push_back({36,100,beat*480,120,10,1});
-    dance.push_back({42,80,beat*480+240,120,10,1});
+    dance.push_back({42,100,beat*480+240,120,10,1});
  }
  const auto styleMusic=nexus::analyzeMusic(dance,480,meters,{},tempos);
  if(styleMusic.style.candidates.size()!=1||styleMusic.style.candidates[0].profile!="dance-like")
     throw std::runtime_error("Style candidate mismatch");
+ const auto hasReason=[](const auto& c,nexus::ReasoningKind kind){
+    for(auto& f:c.reasoning.findings)if(f.kind==kind)return true;
+    return false;
+ };
+ if(!hasReason(music,nexus::ReasoningKind::chordDoubling)||
+    !hasReason(music,nexus::ReasoningKind::melodicResolution)||
+    !hasReason(styleMusic,nexus::ReasoningKind::styleAndExpression))
+    throw std::runtime_error("Reasoning evidence mismatch");
  for(int round=0;round<3;++round)for(auto [agent,prompt]:prompts){
  std::cout<<"GENERATION_START round="<<round<<" agent="<<agent<<"\n";
  const bool contextual=round==0&&std::string_view(agent)=="orchestrator";
  const bool styleContextual=round==0&&std::string_view(agent)=="arranger";
  const auto request=contextual?nexus::musicalPrompt(prompt,agent,music):
     styleContextual?nexus::musicalPrompt("Describe the observed style cues and their limitations.",agent,styleMusic):std::string(prompt);
+ if(contextual&&request.find("Recognized chord with aligned cross-lane unison")==std::string::npos)
+    throw std::runtime_error("Orchestration reasoning omitted from prompt");
+ if(styleContextual&&request.find("Dance-like cues plus a uniform percussion lane")==std::string::npos)
+    throw std::runtime_error("Style reasoning omitted from prompt");
  tokens=0;first=0;start=Clock::now();auto output=model->infer(request,agent);auto elapsed=seconds(start);
  if(output.empty()||!tokens)throw std::runtime_error("Empty inference");
  if(contextual)std::cout<<"MUSICAL_CONTEXT_GENERATION_PASS; HARMONIC_CONTEXT_GENERATION_PASS; MELODIC_CONTEXT_GENERATION_PASS; RHYTHMIC_CONTEXT_GENERATION_PASS; ARRANGEMENT_CONTEXT_GENERATION_PASS; ORCHESTRATION_CONTEXT_GENERATION_PASS; EXPRESSION_CONTEXT_GENERATION_PASS\n";
- if(styleContextual)std::cout<<"STYLE_CONTEXT_GENERATION_PASS\n";
+ if(styleContextual)std::cout<<"STYLE_CONTEXT_GENERATION_PASS; REASONING_CONTEXT_GENERATION_PASS\n";
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}
