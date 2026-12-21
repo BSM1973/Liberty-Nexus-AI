@@ -115,15 +115,21 @@ int main(int argc,char** argv){
  {
     auto gen=nexus::makeGgufGenerationModel(cancel,mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic);
     gen->load(std::filesystem::u8path(argv[1]));
-    auto plan=nexus::parseGenerationPlan(gen->infer(nexus::generationPrompt("Original four-bar C minor sketch, 120 BPM, clear melody.","composer"),"composer"));
+    auto plan=nexus::parseGenerationPlan(gen->infer(nexus::generationPrompt("Original four-bar C minor sketch, 120 BPM, enriched chords and inversions, clear melody.","composer"),"composer"));
+    if(plan.protocolVersion!=2)throw std::runtime_error("Neural harmonic protocol mismatch");
     auto generated=nexus::renderGeneration(plan);
+    for(int tick=0;tick<7680;tick+=960){
+        std::size_t count=0;
+        for(auto n:generated.notes)if(n.track==1&&n.start==tick&&n.duration==960)++count;
+        if(count<3||count>5)throw std::runtime_error("Neural harmonic segment mismatch");
+    }
     auto midiBytes=nexus::encodeGeneratedMidi(generated);
     const std::array<nexus::MeterSignature,1> gm{{{0,4,4}}};
     const std::array<nexus::TempoEvent,1> gt{{{0,60000000/plan.bpm}}};
     auto context=nexus::analyzeMusic(generated.notes,generated.ppq,gm,{},gt);
     if(midiBytes.size()<100||context.arrangement.laneCount!=4||context.endTick!=7680)
         throw std::runtime_error("Neural MIDI generation mismatch");
-    std::cout<<"NEURAL_MIDI_GENERATION_PASS notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<"\n";
+    std::cout<<"NEURAL_HARMONIC_GENERATION_PASS; NEURAL_MIDI_GENERATION_PASS notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<"\n";
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}
  if(!rejected)throw std::runtime_error("Cancellation failed");

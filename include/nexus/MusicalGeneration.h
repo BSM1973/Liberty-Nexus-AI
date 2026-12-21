@@ -6,15 +6,23 @@
 #include <string_view>
 #include <vector>
 namespace nexus {
-enum class ChordQuality { major, minor, suspended4, diminished };
+enum class ChordQuality { major, minor, suspended4, diminished, augmented, suspended2,
+    dominant7, major7, minor7, halfDiminished7, diminished7, major6, minor6, add9,
+    dominant9, major9, minor9 };
+struct GeneratedChord {int root=0;ChordQuality quality=ChordQuality::major;int inversion=0;};
+struct TonalTarget {int tonic=0;bool minor=false;};
 struct GenerationBar {
     int root=0; // pitch class C=0
     ChordQuality quality=ChordQuality::major;
     int melody1=60,melody2=64,rhythm=0,velocity=90;
+    int inversion=0;
+    std::optional<GeneratedChord> secondChord;
+    std::optional<TonalTarget> target;
 };
 struct GenerationPlan {
     int bpm=120;
     std::array<GenerationBar,4> bars{};
+    int protocolVersion=1;
 };
 struct GeneratedMusic {
     std::vector<MusicalNote> notes;
@@ -24,6 +32,7 @@ struct GeneratedMusic {
 std::string_view generationGrammar() noexcept;
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context={});
 GenerationPlan parseGenerationPlan(std::string_view output);
+std::string generatedHarmonySummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }

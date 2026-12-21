@@ -4,6 +4,9 @@
 #include <charconv>
 #include <stdexcept>
 #include <tuple>
+#include <sstream>
+#include <limits>
+#include <cmath>
 namespace nexus {
 namespace {
 constexpr int ppq=480,barTicks=4*ppq,totalTicks=4*barTicks;
@@ -23,13 +26,84 @@ std::string_view take(std::string_view& text,char delimiter){
     auto pos=text.find(delimiter);if(pos==std::string_view::npos)reject();
     auto v=text.substr(0,pos);text.remove_prefix(pos+1);return v;
 }
+struct ChordSpec {ChordQuality quality;std::string_view code,name;std::array<int,5> intervals;std::size_t count;};
+constexpr std::array<ChordSpec,17> chords{{
+    {ChordQuality::major,"M","",{0,4,7},3},
+    {ChordQuality::minor,"m","m",{0,3,7},3},
+    {ChordQuality::suspended4,"s","sus4",{0,5,7},3},
+    {ChordQuality::diminished,"d","dim",{0,3,6},3},
+    {ChordQuality::augmented,"a","aug",{0,4,8},3},
+    {ChordQuality::suspended2,"t","sus2",{0,2,7},3},
+    {ChordQuality::dominant7,"7","7",{0,4,7,10},4},
+    {ChordQuality::major7,"J","maj7",{0,4,7,11},4},
+    {ChordQuality::minor7,"n","m7",{0,3,7,10},4},
+    {ChordQuality::halfDiminished7,"h","m7b5",{0,3,6,10},4},
+    {ChordQuality::diminished7,"o","dim7",{0,3,6,9},4},
+    {ChordQuality::major6,"6","6",{0,4,7,9},4},
+    {ChordQuality::minor6,"x","m6",{0,3,7,9},4},
+    {ChordQuality::add9,"A","add9",{0,4,7,14},4},
+    {ChordQuality::dominant9,"9","9",{0,4,7,10,14},5},
+    {ChordQuality::major9,"Q","maj9",{0,4,7,11,14},5},
+    {ChordQuality::minor9,"z","m9",{0,3,7,10,14},5}
+}};
+const ChordSpec& spec(ChordQuality quality){
+    auto it=std::find_if(chords.begin(),chords.end(),[&](auto& c){return c.quality==quality;});
+    if(it==chords.end())reject();
+    return *it;
+}
+ChordQuality qualityOf(std::string_view code){
+    auto it=std::find_if(chords.begin(),chords.end(),[&](auto& c){return c.code==code;});
+    if(it==chords.end())reject();
+    return it->quality;
+}
+void validateChord(GeneratedChord c){
+    if(c.root<0||c.root>11||c.inversion<0||static_cast<std::size_t>(c.inversion)>=spec(c.quality).count)reject();
+}
 void validate(const GenerationPlan& p){
-    if(!contains(tempos,p.bpm))reject();
+    if(!contains(tempos,p.bpm)||(p.protocolVersion!=1&&p.protocolVersion!=2))reject();
     for(auto b:p.bars){
-        if(b.root<0||b.root>11||b.melody1<60||b.melody1>83||b.melody2<60||b.melody2>83||
+        if(b.melody1<60||b.melody1>83||b.melody2<60||b.melody2>83||
            b.rhythm<0||b.rhythm>3||!contains(velocities,b.velocity))reject();
-        switch(b.quality){case ChordQuality::major:case ChordQuality::minor:case ChordQuality::suspended4:case ChordQuality::diminished:break;default:reject();}
+        validateChord({b.root,b.quality,b.inversion});
+        if(p.protocolVersion==1){
+            if(b.secondChord||b.target||b.inversion!=0||
+               (b.quality!=ChordQuality::major&&b.quality!=ChordQuality::minor&&b.quality!=ChordQuality::suspended4&&b.quality!=ChordQuality::diminished))reject();
+        }else{
+            if(!b.secondChord||!b.target||b.target->tonic<0||b.target->tonic>11)reject();
+            validateChord(*b.secondChord);
+        }
     }
+}
+constexpr std::array<std::string_view,12> pitchNames{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+int bassClass(GeneratedChord c){return (c.root+spec(c.quality).intervals[static_cast<std::size_t>(c.inversion)])%12;}
+std::string chordName(GeneratedChord c){
+    std::string name(pitchNames[static_cast<std::size_t>(c.root)]);name+=spec(c.quality).name;
+    if(c.inversion){name+="/";name+=pitchNames[static_cast<std::size_t>(bassClass(c))];}
+    return name;
+}
+// Construct ascending voicings with the selected inversion as the lowest note.
+// The optional octave placement minimizes a symmetric nearest-note distance;
+// this is register smoothing, not proof of voice-by-voice counterpoint.
+std::vector<int> voicing(GeneratedChord c,const std::vector<int>& previous){
+    auto shape=spec(c.quality);std::vector<int> base;
+    for(std::size_t i=0;i<shape.count;++i){
+        auto index=(static_cast<std::size_t>(c.inversion)+i)%shape.count;
+        int pitch=48+c.root+shape.intervals[index];
+        while(!base.empty()&&pitch<=base.back())pitch+=12;
+        base.push_back(pitch);
+    }
+    std::vector<int> best;int bestCost=std::numeric_limits<int>::max();
+    auto nearest=[](const std::vector<int>& a,const std::vector<int>& b){
+        int sum=0;for(int x:a){int distance=128;for(int y:b)distance=std::min(distance,std::abs(x-y));sum+=distance;}return sum;
+    };
+    for(int octave:{0,-12,12,-24}){
+        auto candidate=base;for(auto& n:candidate)n+=octave;
+        if(candidate.front()<48||candidate.back()>83)continue;
+        int cost=previous.empty()?std::abs(octave):nearest(previous,candidate)+nearest(candidate,previous);
+        if(cost<bestCost){bestCost=cost;best=std::move(candidate);}
+    }
+    if(best.empty())reject();
+    return best;
 }
 using Bytes=std::vector<std::uint8_t>;
 void be(Bytes& b,unsigned n,int count){for(int i=count-1;i>=0;--i)b.push_back(static_cast<std::uint8_t>(n>>(i*8)));}
@@ -44,11 +118,15 @@ void chunk(Bytes& b,std::string_view id,const Bytes& data){
 void eot(Bytes& b,unsigned delta){vlq(b,delta);b.insert(b.end(),{0xff,0x2f,0});}
 }
 std::string_view generationGrammar() noexcept {
-    return R"GRAM(root ::= "NEXUS1\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nEND"
+    return R"GRAM(root ::= "NEXUS2\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nEND"
 tempo ::= "60" | "72" | "84" | "96" | "108" | "120" | "132" | "144" | "160"
-bar ::= pc " " quality " " pitch " " pitch " " rhythm " " velocity
+bar ::= pc " " mode " " chord " " chord " " pitch " " pitch " " rhythm " " velocity
 pc ::= [0-9] | "10" | "11"
-quality ::= "M" | "m" | "s" | "d"
+mode ::= "M" | "m"
+chord ::= pc " " (triad " " [0-2] | tetrad " " [0-3] | pentad " " [0-4])
+triad ::= "M" | "m" | "s" | "d" | "a" | "t"
+tetrad ::= "7" | "J" | "n" | "h" | "o" | "6" | "x" | "A"
+pentad ::= "9" | "Q" | "z"
 pitch ::= [67] [0-9] | "8" [0-3]
 rhythm ::= [0-3]
 velocity ::= "60" | "70" | "80" | "90" | "100" | "110"
@@ -56,43 +134,90 @@ velocity ::= "60" | "70" | "80" | "90" | "100" | "110"
 }
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){
     if(request.empty()||request.size()>1000)throw std::invalid_argument("Objectif de génération vide ou supérieur à 1000 octets.");
-    std::string p="Compose an original four-bar 4/4 MIDI sketch. Output only NEXUS1, newline, BPM, newline, then exactly four lines: root pitch class (C=0 to B=11), chord quality M major/m minor/s sus4/d diminished, two melody MIDI pitches 60-83, rhythm 0 sustained/1 quarter/2 offbeat/3 eighths, velocity 60/70/80/90/100/110. Separate fields by single spaces. Finish with END. Choose BPM from 60,72,84,96,108,120,132,144,160. Each bar has chord, bass, melodic and percussion parts. No prose. Musical goal: ";
+    std::string p="Create an original four-bar 4/4 MIDI sketch. Output NEXUS2, newline, BPM, newline, four lines with single spaces: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, two melody MIDI pitches 60-83, rhythm 0 sustained/1 quarter/2 offbeat/3 eighths, velocity 60/70/80/90/100/110. Chords last two beats each. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). Use meaningful progressions and optional tonal target changes, resolve dominant chords when appropriate. Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
     p+=request;
     // Use existing context guidance, but never treat it as a generated score.
     return musicalPrompt(p,agent,context);
 }
 GenerationPlan parseGenerationPlan(std::string_view output){
-    if(output.size()>256||take(output,'\n')!="NEXUS1")reject();
-    GenerationPlan p;p.bpm=number(take(output,'\n'));
+    if(output.size()>512)reject();
+    auto version=take(output,'\n');
+    GenerationPlan p;
+    if(version=="NEXUS2")p.protocolVersion=2;
+    else if(version!="NEXUS1")reject();
+    p.bpm=number(take(output,'\n'));
     for(auto& b:p.bars){
         auto line=take(output,'\n');
-        b.root=number(take(line,' '));
-        auto quality=take(line,' ');
-        if(quality=="M")b.quality=ChordQuality::major;
-        else if(quality=="m")b.quality=ChordQuality::minor;
-        else if(quality=="s")b.quality=ChordQuality::suspended4;
-        else if(quality=="d")b.quality=ChordQuality::diminished;
-        else reject();
+        if(p.protocolVersion==2){
+            auto tonic=number(take(line,' '));auto mode=take(line,' ');
+            if(mode!="M"&&mode!="m")reject();
+            b.target=TonalTarget{tonic,mode=="m"};
+        }
+        b.root=number(take(line,' '));b.quality=qualityOf(take(line,' '));
+        if(p.protocolVersion==2){
+            b.inversion=number(take(line,' '));
+            auto root=number(take(line,' '));auto quality=qualityOf(take(line,' '));
+            b.secondChord=GeneratedChord{root,quality,number(take(line,' '))};
+        }
         b.melody1=number(take(line,' '));b.melody2=number(take(line,' '));
         b.rhythm=number(take(line,' '));b.velocity=number(line);
     }
     if(output!="END")reject();
     validate(p);return p;
 }
+std::string generatedHarmonySummary(const GenerationPlan& p){
+    validate(p);std::ostringstream s;
+    s<<"Harmonie / Harmony:";
+    std::optional<TonalTarget> previousTarget;
+    std::optional<GeneratedChord> previous;
+    std::size_t targetChanges=0,cadenceCandidates=0;
+    for(auto b:p.bars){
+        if(b.target){
+            if(previousTarget&&(previousTarget->tonic!=b.target->tonic||previousTarget->minor!=b.target->minor))++targetChanges;
+            previousTarget=b.target;
+            s<<" ["<<pitchNames[static_cast<std::size_t>(b.target->tonic)]<<(b.target->minor?" minor":" major")<<" target]";
+        }
+        auto report=[&](GeneratedChord c){
+            s<<" "<<chordName(c);
+            if(previous&&b.target&&c.root==b.target->tonic&&
+               (c.quality==ChordQuality::major||c.quality==ChordQuality::minor||c.quality==ChordQuality::major7||c.quality==ChordQuality::minor7||
+                c.quality==ChordQuality::major9||c.quality==ChordQuality::minor9)&&
+               previous->root==(c.root+7)%12&&
+               (previous->quality==ChordQuality::major||previous->quality==ChordQuality::dominant7||previous->quality==ChordQuality::dominant9))
+                ++cadenceCandidates;
+            previous=c;
+        };
+        report({b.root,b.quality,b.inversion});if(b.secondChord){s<<" /";report(*b.secondChord);}s<<" ;";
+    }
+    if(p.protocolVersion==2)s<<"\nTonal target changes (not confirmed modulations): "<<targetChanges<<"; V-I/i root-motion candidates: "<<cadenceCandidates<<".";
+    return s.str();
+}
 GeneratedMusic renderGeneration(const GenerationPlan& p){
     validate(p);GeneratedMusic music;music.bpm=p.bpm;
     auto add=[&](int pitch,int velocity,int start,int length,int channel,int track,int program){
         music.notes.push_back({pitch,std::clamp(velocity,1,127),start,length,channel,track,program});
     };
+    std::vector<int> previousVoicing;
     for(int i=0;i<4;++i){
         auto b=p.bars[static_cast<std::size_t>(i)];const int base=i*barTicks,v=b.velocity;
-        int third=4,fifth=7;
-        if(b.quality==ChordQuality::minor||b.quality==ChordQuality::diminished)third=3;
-        if(b.quality==ChordQuality::suspended4)third=5;
-        if(b.quality==ChordQuality::diminished)fifth=6;
-        for(int interval:{0,third,fifth})add(48+b.root+interval,v-8,base,barTicks,1,1,0);
-        const int bassCount=b.rhythm==0?1:4;
-        for(int beat=0;beat<bassCount;++beat)add(36+b.root,v-5,base+beat*ppq,bassCount==1?barTicks:ppq-30,2,2,33);
+        GeneratedChord first{b.root,b.quality,b.inversion};
+        auto emitChord=[&](GeneratedChord chord,int start,int length){
+            auto notes=voicing(chord,previousVoicing);
+            for(auto pitch:notes)add(pitch,v-8,start,length,1,1,0);
+            previousVoicing=std::move(notes);
+            const int bassCount=b.rhythm==0?1:length/ppq;
+            for(int beat=0;beat<bassCount;++beat)
+                add(p.protocolVersion==1?36+chord.root:36+bassClass(chord),v-5,start+beat*ppq,bassCount==1?length:ppq-30,2,2,33);
+        };
+        // Preserve the original root position voicing in the legacy protocol.
+        if(p.protocolVersion==1){
+            auto shape=spec(first.quality);
+            for(std::size_t j=0;j<shape.count;++j)add(48+first.root+shape.intervals[j],v-8,base,barTicks,1,1,0);
+            const int bassCount=b.rhythm==0?1:4;
+            for(int beat=0;beat<bassCount;++beat)add(36+b.root,v-5,base+beat*ppq,bassCount==1?barTicks:ppq-30,2,2,33);
+        }else{
+            emitChord(first,base,barTicks/2);emitChord(*b.secondChord,base+barTicks/2,barTicks/2);
+        }
         const int count=b.rhythm==0?2:b.rhythm==3?8:4;
         const int step=barTicks/count;
         for(int m=0;m<count;++m){
