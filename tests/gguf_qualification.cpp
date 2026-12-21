@@ -141,11 +141,11 @@ int main(int argc,char** argv){
     const auto generationStart=Clock::now();
     auto gen=nexus::makeGgufGenerationModel(cancel,compute);
     gen->load(std::filesystem::u8path(argv[1]));
-    auto score=gen->infer(nexus::generationPrompt("Original sixteen-bar C minor arrangement, 120 BPM, enriched chords, melodic rests, swung drums and tom fills. Contrast intro, verse, chorus and outro, vary active layers.","composer"),"composer");
+    auto score=gen->infer(nexus::generationPrompt("Original sixteen-bar C minor arrangement, 120 BPM, enriched chords, melodic rests, swung drums and tom fills. Contrast intro, verse, chorus and outro, choose strings, winds and brass layers and registers.","composer"),"composer");
     std::cout<<"NEURAL_SCORE_OUTPUT\n"<<score<<"\n";
     auto plan=nexus::parseGenerationPlan(score);
-    if(plan.protocolVersion!=5||!plan.arrangement)throw std::runtime_error("Neural arrangement protocol mismatch");
-    auto source=plan;source.protocolVersion=4;source.arrangement.reset();
+    if(plan.protocolVersion!=6||!plan.arrangement||!plan.orchestration)throw std::runtime_error("Neural arrangement protocol mismatch");
+    auto source=plan;source.protocolVersion=4;source.arrangement.reset();source.orchestration.reset();
     auto generated=nexus::renderGeneration(source);
     for(int tick=0;tick<7680;tick+=960){
         std::size_t count=0;
@@ -197,7 +197,8 @@ int main(int argc,char** argv){
     auto context=nexus::analyzeMusic(generated.notes,generated.ppq,gm,{},gt);
     if(midiBytes.size()<100||context.arrangement.laneCount!=4||context.endTick!=7680)
         throw std::runtime_error("Neural MIDI generation mismatch");
-    auto arranged=nexus::renderGeneration(plan);
+    auto formPlan=plan;formPlan.protocolVersion=5;formPlan.orchestration.reset();
+    auto arranged=nexus::renderGeneration(formPlan);
     auto form=nexus::analyzeGeneratedArrangement(plan);
     if(arranged.endTick!=30720||arranged.sections.size()!=4||form.bars!=16||form.sections!=4)
         throw std::runtime_error("Neural arrangement dimensions mismatch");
@@ -223,6 +224,55 @@ int main(int argc,char** argv){
     auto arrangedMidi=nexus::encodeGeneratedMidi(arranged);
     if(arranged.notes.size()!=expectedNotes||arranged.notes.empty()||arrangedMidi.size()<100)
         throw std::runtime_error("Neural arrangement export mismatch");
+    auto orchestra=nexus::renderGeneration(plan);
+    if(!orchestra.trackPrograms||orchestra.endTick!=30720||orchestra.sections.size()!=4)
+        throw std::runtime_error("Neural orchestration dimensions mismatch");
+    constexpr std::array<int,7> channels{1,2,3,10,4,5,6};
+    constexpr std::array<int,6> tracks{1,2,3,5,6,7};
+    const auto& orchestration=*plan.orchestration;
+    auto instrument=[&](int track){
+        auto it=std::find(tracks.begin(),tracks.end(),track);
+        return nexus::orchestralInstrument(track,orchestration.choices[static_cast<std::size_t>(it-tracks.begin())]);
+    };
+    for(auto track:tracks)if((*orchestra.trackPrograms)[track-1]!=instrument(track).program)
+        throw std::runtime_error("Neural orchestration program mismatch");
+    std::size_t expectedOrchestra=0,extraNotes=0;target=0;
+    for(std::size_t i=0;i<4;++i){
+        auto section=(*plan.arrangement)[i];auto o=orchestration.sections[i];
+        for(auto cell:section.cells){
+            for(auto n:generated.notes){
+                if(n.start/1920!=cell.sourceBar)continue;
+                auto expect=[&](int track,int shift,int velOffset,bool shortNote){
+                    ++expectedOrchestra;if(track>4)++extraNotes;
+                    int pitch=n.pitch+shift,program=n.program;
+                    if(track!=4){
+                        auto inst=instrument(track);program=inst.program;
+                        while(pitch<inst.low)pitch+=12;
+                        while(pitch>inst.high)pitch-=12;
+                    }
+                    int velocity=std::clamp(std::clamp(n.velocity+(section.energy-1)*12,1,127)+velOffset,1,127);
+                    auto tick=n.start%1920+target*1920;
+                    auto length=shortNote?std::min<std::int64_t>(n.duration,240):n.duration;
+                    std::size_t matches=0;
+                    for(auto e:orchestra.notes)if(e.track==track&&e.channel==channels[track-1]&&e.program==program&&
+                        e.pitch==pitch&&e.start==tick&&e.duration==length&&e.velocity==velocity)++matches;
+                    if(matches!=1)throw std::runtime_error("Neural orchestration event mismatch");
+                };
+                if(cell.layers&(1<<(n.track-1)))expect(n.track,0,0,false);
+                int shift=(o.registerMode-1)*12;
+                if(n.track==1&&(o.layers&1))expect(5,shift,-12,false);
+                if(n.track==3&&(o.layers&2))expect(6,shift,-8,false);
+                if(n.track==1&&(o.layers&4))expect(7,shift,-4,true);
+            }
+            ++target;
+        }
+    }
+    auto orchestralMidi=nexus::encodeGeneratedMidi(orchestra);
+    if(!extraNotes||expectedOrchestra!=orchestra.notes.size()||orchestralMidi.size()<100||
+       orchestralMidi[10]!=0||orchestralMidi[11]!=8)
+        throw std::runtime_error("Neural orchestration export mismatch");
+    std::cout<<"NEURAL_ORCHESTRATION_GENERATION_PASS; orchestral_notes="<<orchestra.notes.size()
+        <<" extra_notes="<<extraNotes<<" midi_bytes="<<orchestralMidi.size()<<" tracks=7\n";
     std::cout<<"NEURAL_ARRANGEMENT_GENERATION_PASS; arranged_notes="<<arranged.notes.size()
         <<" arranged_midi_bytes="<<arrangedMidi.size()<<" sections=4 bars=16\n";
     std::cout<<"NEURAL_RHYTHMIC_GENERATION_PASS; NEURAL_MELODIC_GENERATION_PASS; NEURAL_HARMONIC_GENERATION_PASS; NEURAL_MIDI_GENERATION_PASS drum_hits="<<drumCount<<" notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<" elapsed_s="<<seconds(generationStart)<<" peak_process_bytes="<<peakBytes()<<"\n";

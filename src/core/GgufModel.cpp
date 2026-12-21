@@ -24,7 +24,7 @@ class GgufModel final : public LocalModel {
     }
     void check() const { if(cancelled_ && cancelled_->load()) throw std::runtime_error("Génération annulée."); }
 public:
-    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens,bool generation=false):mode_(mode),maxTokens_(std::clamp(maxTokens,1,generation?480:256)),generation_(generation),cancelled_(std::move(c)),progress_(std::move(p)){}
+    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens,bool generation=false):mode_(mode),maxTokens_(std::clamp(maxTokens,1,generation?512:256)),generation_(generation),cancelled_(std::move(c)),progress_(std::move(p)){}
     ~GgufModel() override = default;
     void load(const std::filesystem::path& path) override {
         // A failed reload must not leave the previous model available or pin its cache slot.
@@ -116,6 +116,6 @@ public:
 bool gpuOffloadAvailable(){ (void)runtime(); return llama_supports_gpu_offload(); }
 std::unique_ptr<LocalModel> makeGgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens){ return std::make_unique<GgufModel>(std::move(c),std::move(p),mode,maxTokens); }
 std::unique_ptr<LocalModel> makeGgufGenerationModel(std::shared_ptr<std::atomic_bool> c,ComputeMode mode){
-    return std::make_unique<GgufModel>(std::move(c),nullptr,mode,480,true);
+    return std::make_unique<GgufModel>(std::move(c),nullptr,mode,512,true);
 }
 }

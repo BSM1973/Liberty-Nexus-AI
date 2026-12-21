@@ -29,17 +29,26 @@ enum class SectionRole { intro, verse, preChorus, chorus, bridge, outro };
 struct ArrangementCell { int sourceBar=0, layers=15; }; // zero-based source, chords/bass/melody/drums bits 1/2/4/8
 struct GeneratedSection { SectionRole role=SectionRole::verse;int energy=1;std::array<ArrangementCell,4> cells{}; };
 struct GeneratedSectionMarker { SectionRole role;std::int64_t tick; };
+struct OrchestralSection { int layers=0,registerMode=1; }; // strings/winds/brass bits 1/2/4, octave -1/0/+1
+struct GeneratedOrchestration {
+    std::array<int,6> choices{}; // chords, bass, lead, strings, winds, brass
+    std::array<OrchestralSection,4> sections{};
+};
+struct OrchestralInstrument { int program,low,high;std::string_view name; };
+OrchestralInstrument orchestralInstrument(int track,int choice);
 struct GenerationPlan {
     int bpm=120;
     std::array<GenerationBar,4> bars{};
     int protocolVersion=1;
     std::optional<std::array<GeneratedSection,4>> arrangement;
+    std::optional<GeneratedOrchestration> orchestration;
 };
 struct GeneratedMusic {
     std::vector<MusicalNote> notes;
     int bpm=120,ppq=480;
     std::int64_t endTick=7680;
     std::vector<GeneratedSectionMarker> sections;
+    std::optional<std::array<int,7>> trackPrograms;
 };
 std::string_view generationGrammar() noexcept;
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context={});
@@ -63,6 +72,7 @@ struct GeneratedArrangementAnalysis {
 };
 GeneratedArrangementAnalysis analyzeGeneratedArrangement(const GenerationPlan&);
 std::string generatedArrangementSummary(const GenerationPlan&);
+std::string generatedOrchestrationSummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }
