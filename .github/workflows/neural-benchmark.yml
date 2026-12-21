@@ -17,6 +17,7 @@ on:
       - 'src/core/ExpressionIntelligence.cpp'
       - 'src/core/StyleIntelligence.cpp'
       - 'src/core/MusicalReasoning.cpp'
+      - 'src/core/MusicalGeneration.cpp'
       - 'include/nexus/**'
       - 'CMakeLists.txt'
   workflow_dispatch:

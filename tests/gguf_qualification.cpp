@@ -1,4 +1,5 @@
 #include "nexus/GgufModel.h"
+#include "nexus/MusicalGeneration.h"
 #include <chrono>
 #include <iostream>
 #include <filesystem>
@@ -110,6 +111,19 @@ int main(int argc,char** argv){
  if(styleContextual)std::cout<<"STYLE_CONTEXT_GENERATION_PASS; REASONING_CONTEXT_GENERATION_PASS\n";
  if(lockContextual)std::cout<<"MUSICAL_FINAL_LOCK_GENERATION_PASS\n";
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
+ }
+ {
+    auto gen=nexus::makeGgufGenerationModel(cancel,mode=="cpu"?nexus::ComputeMode::cpu:nexus::ComputeMode::automatic);
+    gen->load(std::filesystem::u8path(argv[1]));
+    auto plan=nexus::parseGenerationPlan(gen->infer(nexus::generationPrompt("Original four-bar C minor sketch, 120 BPM, clear melody.","composer"),"composer"));
+    auto generated=nexus::renderGeneration(plan);
+    auto midiBytes=nexus::encodeGeneratedMidi(generated);
+    const std::array<nexus::MeterSignature,1> gm{{{0,4,4}}};
+    const std::array<nexus::TempoEvent,1> gt{{{0,60000000/plan.bpm}}};
+    auto context=nexus::analyzeMusic(generated.notes,generated.ppq,gm,{},gt);
+    if(midiBytes.size()<100||context.arrangement.laneCount!=4||context.endTick!=7680)
+        throw std::runtime_error("Neural MIDI generation mismatch");
+    std::cout<<"NEURAL_MIDI_GENERATION_PASS notes="<<generated.notes.size()<<" midi_bytes="<<midiBytes.size()<<" bpm="<<plan.bpm<<"\n";
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}
  if(!rejected)throw std::runtime_error("Cancellation failed");
