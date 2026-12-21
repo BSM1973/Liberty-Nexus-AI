@@ -57,7 +57,7 @@ MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq,std::span
     out.orchestration=analyzeOrchestration(input,ppq);
     out.expression=analyzeExpression(input,ppq,events,out.rhythm.subdivision);
     std::vector<MusicalNote> notes;
-    for(auto n:input)if(n.channel!=10)notes.push_back(n);
+    for(auto n:input){out.endTick=std::max(out.endTick,n.start+n.duration);if(n.channel!=10)notes.push_back(n);}
     out.notes=notes.size();
     if(notes.empty()){out.style=analyzeStyle(input,out,tempos);out.reasoning=reasonMusically(out);return out;}
     for(const auto& n:notes)if(n.pitch<0||n.pitch>127||n.velocity<1||n.velocity>127||
@@ -77,7 +77,6 @@ MusicalContext analyzeMusic(std::span<const MusicalNote> input,int ppq,std::span
             if(delta>0)++out.ascending;else if(delta<0)++out.descending;else ++out.repeated;
         }
     }
-    out.endTick=lastEnd;
     if(!out.monophonic)out.ascending=out.descending=out.repeated=0;
     // Exact onset groups only: conservative observed triads, not inferred progression.
     for(std::size_t i=0;i<notes.size();){
@@ -100,9 +99,9 @@ namespace {
 std::string summarize(const MusicalContext& c,unsigned preferredDomains){
     std::ostringstream s;s.imbue(std::locale::classic());
     s<<"MIDI note analysis (not audio): "<<c.notes<<" pitched notes";
-    if(!c.notes)return s.str()+rhythmicSummary(c.rhythm)+arrangementSummary(c.arrangement)+orchestrationSummary(c.orchestration)+expressionSummary(c.expression)+styleSummary(c.style)+reasoningSummary(c.reasoning,preferredDomains);
+    if(!c.notes)return s.str()+", excerpt end tick "+std::to_string(c.endTick)+" at "+std::to_string(c.ppq)+" PPQ."+rhythmicSummary(c.rhythm)+arrangementSummary(c.arrangement)+orchestrationSummary(c.orchestration)+expressionSummary(c.expression)+styleSummary(c.style)+reasoningSummary(c.reasoning,preferredDomains);
     s<<", "<<c.onsets<<" onset groups, "<<c.offQuarterOnsets<<" off quarter grid (not a syncopation estimate), pitch range MIDI "<<c.lowest<<"-"<<c.highest
-     <<", duration "<<c.endTick<<" ticks at "<<c.ppq<<" PPQ.";
+     <<", excerpt end tick "<<c.endTick<<" at "<<c.ppq<<" PPQ.";
     if(c.monophonic)s<<" Monophonic intervals up/down/repeated: "<<c.ascending<<"/"<<c.descending<<"/"<<c.repeated<<".";
     else s<<" Polyphonic material; no melody isolated.";
     s<<" Compatible diatonic scales (not detected tonic):";
@@ -115,6 +114,35 @@ std::string summarize(const MusicalContext& c,unsigned preferredDomains){
     s<<harmonicSummary(c.harmony)<<melodicSummary(c.melody)<<rhythmicSummary(c.rhythm)<<arrangementSummary(c.arrangement)<<orchestrationSummary(c.orchestration)<<expressionSummary(c.expression)<<styleSummary(c.style)<<reasoningSummary(c.reasoning,preferredDomains);
     return s.str();
 }
+std::string compactSummary(const MusicalContext& c,unsigned preferredDomains){
+    std::ostringstream s;s.imbue(std::locale::classic());
+    s<<"Compact MIDI summary (details omitted; not audio): "<<c.rhythm.notes<<" notes, "<<c.notes
+     <<" pitched, "<<c.rhythm.percussionNotes<<" percussion, PPQ "<<c.ppq<<", end tick "<<c.endTick<<".";
+    s<<" Harmony: "<<c.harmony.chords.size()<<" retained chord observations";
+    if(c.harmony.chordLimitReached)s<<" (truncated)";
+    if(c.harmony.tonalEvidence&&!c.harmony.rankedKeys.empty()){
+        const auto& key=c.harmony.rankedKeys.front();s<<"; key hypothesis "<<names[static_cast<std::size_t>(key.tonic)]<<(key.minor?" minor":" major");
+    }else s<<"; tonic uncertain";
+    if(!c.harmony.chords.empty()&&!c.harmony.chords.front().candidates.empty()){
+        auto& chord=c.harmony.chords.front();s<<"; first chord candidate "<<chord.candidates.front();
+        if(chord.candidates.size()>1)s<<" (alternatives omitted)";
+    }
+    s<<". Melody: "<<c.melody.notes<<(c.melody.upperLineEstimate?" upper-line estimate notes":" notes")<<", "<<c.melody.stepResolutions<<" resolution candidates.";
+    s<<" Rhythm: grid subdivisions "<<c.rhythm.subdivision<<" (0 uncertain), "<<c.rhythm.repeatedWindows<<" repeating onset windows";
+    if(c.rhythm.swingCandidate)s<<", swing candidate";
+    s<<". Arrangement: "<<c.arrangement.laneCount<<" lanes, "<<c.arrangement.exactRepeatedWindows<<" exact repeats, "<<c.arrangement.transposedWindows<<" transposed patterns";
+    if(c.arrangement.windowLimitReached)s<<" (window data truncated)";
+    s<<". Orchestration: "<<c.orchestration.unisonPairs<<" cross-lane unisons, "<<c.orchestration.lowClosePairs<<" close low pairs; sounds unknown.";
+    s<<" Expression: "<<c.expression.events<<" events, "<<c.expression.connected<<" connected geometry candidates.";
+    s<<" Style: "<<(c.style.sufficientMaterial?"heuristic profiles":"insufficient material");
+    if(c.style.candidates.empty())s<<"; none supported";
+    else for(const auto& profile:c.style.candidates)s<<"; "<<profile.profile;
+    if(c.style.minBpm&&c.style.maxBpm)s<<"; observed BPM "<<*c.style.minBpm<<"-"<<*c.style.maxBpm<<(c.style.tempoKnownThroughout?"":" (partial)");
+    else s<<"; tempo unknown";
+    s<<"."<<reasoningSummary(c.reasoning,preferredDomains,1);
+    return s.str();
+}
+
 unsigned reasoningFocus(std::string_view id){
     if(id=="nexus")return 0;
     auto agent=AgentRegistry::find(id);
@@ -137,7 +165,14 @@ std::string musicalPrompt(std::string_view request,std::string_view agent,const 
     std::string result(request);
     result+="\n\nMusical task guidance: ";result+=focus(agent);
     result+=" Reply in the requested language or the language of the request. Distinguish suggestions from observations. Do not invent audio measurements or claim to edit the DAW.";
-    if(context){result+="\n";result+=summarize(*context,reasoningFocus(agent));}
+    if(context){
+        const auto domains=reasoningFocus(agent);
+        auto detail=summarize(*context,domains);
+        // Soft byte budget, not token estimation. Never truncate the original
+        // request or split a UTF-8 string. GGUF still checks the exact token count.
+        if(result.size()+1+detail.size()>4600)detail=compactSummary(*context,domains);
+        result+="\n";result+=detail;
+    }
     else result+=" No MIDI or audio analysis supplied.";
     if(result.size()>8192)throw std::invalid_argument("Contexte musical trop long.");
     return result;

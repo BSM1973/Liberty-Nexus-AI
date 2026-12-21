@@ -87,11 +87,18 @@ int main(int argc,char** argv){
     !hasReason(music,nexus::ReasoningKind::melodicResolution)||
     !hasReason(styleMusic,nexus::ReasoningKind::styleAndExpression))
     throw std::runtime_error("Reasoning evidence mismatch");
+ std::string lockInstruction="Review the MIDI excerpt in detail. ";
+ for(int i=0;i<18;++i)lockInstruction+="Separate MIDI facts from recommendations and explain limitations. ";
+ const auto lockPrompt=nexus::musicalPrompt(lockInstruction,"mix",music);
+ if(!lockPrompt.starts_with(lockInstruction)||lockPrompt.find("Compact MIDI summary")==std::string::npos||
+    lockPrompt.find("Cross-domain MIDI reasoning")==std::string::npos)
+    throw std::runtime_error("Final lock prompt mismatch");
  for(int round=0;round<3;++round)for(auto [agent,prompt]:prompts){
  std::cout<<"GENERATION_START round="<<round<<" agent="<<agent<<"\n";
  const bool contextual=round==0&&std::string_view(agent)=="orchestrator";
  const bool styleContextual=round==0&&std::string_view(agent)=="arranger";
- const auto request=contextual?nexus::musicalPrompt(prompt,agent,music):
+ const bool lockContextual=round==0&&std::string_view(agent)=="mix";
+ const auto request=lockContextual?lockPrompt:contextual?nexus::musicalPrompt(prompt,agent,music):
     styleContextual?nexus::musicalPrompt("Describe the observed style cues and their limitations.",agent,styleMusic):std::string(prompt);
  if(contextual&&request.find("Recognized chord with aligned cross-lane unison")==std::string::npos)
     throw std::runtime_error("Orchestration reasoning omitted from prompt");
@@ -101,6 +108,7 @@ int main(int argc,char** argv){
  if(output.empty()||!tokens)throw std::runtime_error("Empty inference");
  if(contextual)std::cout<<"MUSICAL_CONTEXT_GENERATION_PASS; HARMONIC_CONTEXT_GENERATION_PASS; MELODIC_CONTEXT_GENERATION_PASS; RHYTHMIC_CONTEXT_GENERATION_PASS; ARRANGEMENT_CONTEXT_GENERATION_PASS; ORCHESTRATION_CONTEXT_GENERATION_PASS; EXPRESSION_CONTEXT_GENERATION_PASS\n";
  if(styleContextual)std::cout<<"STYLE_CONTEXT_GENERATION_PASS; REASONING_CONTEXT_GENERATION_PASS\n";
+ if(lockContextual)std::cout<<"MUSICAL_FINAL_LOCK_GENERATION_PASS\n";
  std::cout<<"round="<<round<<" agent="<<agent<<" tokens="<<tokens<<" first_s="<<first<<" elapsed_s="<<elapsed<<" tokens_per_s="<<tokens/elapsed<<" peak_process_bytes="<<peakBytes()<<"\n"<<output<<"\n";
  }
  cancel->store(true);bool rejected=false;try{model->infer("Test cancellation","composer");}catch(const std::exception&){rejected=true;}

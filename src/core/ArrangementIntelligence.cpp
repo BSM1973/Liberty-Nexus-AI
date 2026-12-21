@@ -84,7 +84,23 @@ ArrangementAnalysis analyzeArrangement(std::span<const MusicalNote> notes,int pp
     const std::int64_t width=static_cast<std::int64_t>(ppq)*4;
     const auto firstIndex=first/width,lastIndex=(last-1)/width;
     const auto total=lastIndex-firstIndex+1;
-    const auto count=std::min<std::int64_t>(total,256);out.windowLimitReached=total>count;
+    const auto maxWindows=std::min<std::int64_t>(total,256);
+    // Bound the number of replicated note/window cells, including carried notes.
+    // Count occupancy with a difference array before allocating patterns.
+    constexpr std::int64_t cellBudget=131072;
+    std::array<std::int64_t,257> deltas{};
+    for(auto n:notes){
+        auto begin=n.start/width-firstIndex;
+        auto end=std::min(maxWindows-1,(n.start+n.duration-1)/width-firstIndex);
+        if(begin<=end){++deltas[static_cast<std::size_t>(begin)];--deltas[static_cast<std::size_t>(end+1)];}
+    }
+    std::int64_t count=0,live=0,cells=0;
+    for(;count<maxWindows;++count){
+        live+=deltas[static_cast<std::size_t>(count)];
+        if(cells+live>cellBudget)break;
+        cells+=live;
+    }
+    out.windowLimitReached=total>count;
     std::vector<WindowData> windows(static_cast<std::size_t>(count));
     for(std::int64_t j=0;j<count;++j){
         auto& w=windows[static_cast<std::size_t>(j)].data;

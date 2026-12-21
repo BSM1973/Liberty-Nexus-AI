@@ -23,7 +23,7 @@ struct ChordObservation { std::int64_t tick; std::string name; };
 struct MusicalContext {
     std::size_t notes=0, onsets=0, offQuarterOnsets=0;
     int ppq=0, lowest=-1, highest=-1;
-    std::int64_t endTick=0;
+    std::int64_t endTick=0; // entire excerpt, including percussion
     bool monophonic=false;
     std::size_t ascending=0, descending=0, repeated=0;
     std::array<std::size_t,12> pitchClasses{};

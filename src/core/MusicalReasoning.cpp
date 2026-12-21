@@ -7,7 +7,9 @@ namespace nexus {
 ReasoningAnalysis reasonMusically(const MusicalContext& c){
     ReasoningAnalysis r;
     r.partialEvidence=c.harmony.chordLimitReached||c.arrangement.windowLimitReached||
-        c.orchestration.overlapExamplesTruncated||c.expression.curveExamplesTruncated;
+        c.orchestration.overlapExamplesTruncated||c.expression.curveExamplesTruncated||
+        c.melody.phraseCount>c.melody.phrases.size()||
+        c.melody.exactRepeats+c.melody.transpositions+c.melody.contourVariations>c.melody.motifs.size();
     auto add=[&](ReasoningKind kind,unsigned domains,std::string observation,std::string suggestion,
                  std::optional<std::int64_t> tick={},std::optional<std::int64_t> related={}){
         r.findings.push_back({kind,domains,tick,related,std::move(observation),std::move(suggestion)});
@@ -73,7 +75,7 @@ ReasoningAnalysis reasonMusically(const MusicalContext& c){
     }
     return r;
 }
-std::string reasoningSummary(const ReasoningAnalysis& r,unsigned preferredDomains){
+std::string reasoningSummary(const ReasoningAnalysis& r,unsigned preferredDomains,std::size_t maxFindings){
     std::ostringstream s;
     s<<" Cross-domain MIDI reasoning (advisory):";
     if(r.findings.empty())s<<" insufficient linked evidence.";
@@ -81,13 +83,13 @@ std::string reasoningSummary(const ReasoningAnalysis& r,unsigned preferredDomain
     for(const auto& f:r.findings)ranked.push_back(&f);
     // Stable ordering promotes the requested discipline without treating flags as confidence.
     std::stable_partition(ranked.begin(),ranked.end(),[&](const auto* f){return (f->domains&preferredDomains)!=0;});
-    for(std::size_t i=0;i<std::min<std::size_t>(3,ranked.size());++i){
+    for(std::size_t i=0;i<std::min(maxFindings,ranked.size());++i){
         auto& f=*ranked[i];s<<" "<<f.observation;
         if(f.tick)s<<" at tick "<<*f.tick;
         if(f.relatedTick)s<<" vs "<<*f.relatedTick;
         s<<". Suggestion: "<<f.suggestion;
     }
-    if(ranked.size()>3)s<<" Additional findings omitted.";
+    if(ranked.size()>maxFindings)s<<" Additional findings omitted.";
     if(r.partialEvidence)s<<" Some source analyses truncated.";
     return s.str();
 }

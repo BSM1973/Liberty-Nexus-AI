@@ -17,6 +17,8 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
     juce::MidiFile midi;int type=-1;
     if(!input.openedOk()||!midi.readFrom(input,false,&type)||type<0||type>1||midi.getTimeFormat()<=0)
         throw std::runtime_error("MIDI: format 0/1 PPQ requis.");
+    if(midi.getNumTracks()>256)throw std::runtime_error("MIDI: trop de pistes (256 maximum).");
+    std::size_t eventCount=0;
     std::vector<nexus::MusicalNote> notes;
     std::vector<nexus::MeterSignature> meters;
     std::vector<nexus::ExpressionEvent> expression;
@@ -25,6 +27,8 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
         std::array<std::optional<nexus::MusicalNote>,16*128> active{};
         std::array<int,16> programs{};programs.fill(-1);
         const auto* track=midi.getTrack(t);
+        eventCount+=static_cast<std::size_t>(track->getNumEvents());
+        if(eventCount>65536)throw std::runtime_error("MIDI: trop d’événements (65536 maximum).");
         for(int i=0;i<track->getNumEvents();++i){
             const auto& message=track->getEventPointer(i)->message;
             if(!message.isNoteOn()&&!message.isNoteOff()&&!message.isTempoMetaEvent()&&!message.isTimeSignatureMetaEvent()&&!message.isProgramChange()&&!message.isController()&&!message.isPitchWheel()&&!message.isChannelPressure()&&!message.isAftertouch())continue;
@@ -73,7 +77,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("MUSICAL REASONING ENGINE / v0.3.8",juce::dontSendNotification);
+    subtitle_.setText("MUSICAL INTELLIGENCE FINAL LOCK / v0.3.9",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -98,7 +102,11 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
         chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<NexusEditor>(this)](const juce::FileChooser& fc){
             if(!safe||safe->busy_||fc.getResult()==juce::File{})return;
             try{auto context=readMidiContext(fc.getResult());safe->musicalContext_=std::move(context);safe->midiName_=fc.getResult().getFileName();safe->refresh();safe->state_.setText("MIDI analysé / MIDI analyzed",juce::dontSendNotification);}
-            catch(const std::exception& e){safe->state_.setText(str(e.what()),juce::dontSendNotification);}
+            catch(const std::exception& e){
+                auto message=str(e.what());
+                if(safe->musicalContext_)message+=" / MIDI précédent conservé / Previous MIDI retained";
+                safe->state_.setText(message,juce::dontSendNotification);
+            }
         });
     };
     midiClear_.onClick=[this]{musicalContext_.reset();midiName_.clear();refresh();};

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,5 +29,5 @@ struct ReasoningAnalysis {
 };
 // Derive advisory findings from already validated MIDI analyses; no audio or edits.
 ReasoningAnalysis reasonMusically(const MusicalContext&);
-std::string reasoningSummary(const ReasoningAnalysis&,unsigned preferredDomains=0);
+std::string reasoningSummary(const ReasoningAnalysis&,unsigned preferredDomains=0,std::size_t maxFindings=3);
 }
