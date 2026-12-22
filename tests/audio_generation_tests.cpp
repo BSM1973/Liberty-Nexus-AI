@@ -1,5 +1,6 @@
 #include "nexus/AudioGeneration.h"
 #include <chrono>
+#include <cmath>
 #include <thread>
 #include <iostream>
 #include <algorithm>
@@ -21,6 +22,31 @@ const std::string source="NEXUS9\nSTYLE\n62 22 31 00\nGOALS\n4105\n120\n"
 int main(){
     const auto locked=finalizeGeneration(source);
     auto audio=renderNeuralAudio(locked);
+    const auto reference=renderNeuralAudio(locked,nullptr,AudioSynthesisMode::reference);
+    assert(reference.frames==audio.frames&&reference.wav!=audio.wav);
+    verifyGeneratedAudio(reference);
+    // v0.5.0 fixture measurements, tolerant of libm differences.
+    assert(std::abs(reference.peak-.331879)<.00008);
+    assert(std::abs(reference.rms-.0385978)<.00001);
+    auto profiles=audioSynthesisProfiles(locked.plan);
+    assert(profiles[0].attackScale>profiles[1].attackScale);
+    assert(profiles[0].releaseScale>profiles[1].releaseScale);
+    for(const auto& p:profiles){
+        assert(p.brightness>.5&&p.brightness<1.6&&p.width>.5&&p.width<1.6);
+        assert(p.attackScale>.3&&p.attackScale<2&&p.releaseScale>.3&&p.releaseScale<2.2);
+    }
+    auto neutral=locked.plan;
+    (*neutral.style)[0]={0,0};const auto pop=audioSynthesisProfiles(neutral)[0];
+    (*neutral.style)[0]={6,0};const auto cinematic=audioSynthesisProfiles(neutral)[0];
+    assert(pop.brightness==cinematic.brightness&&pop.attackScale==cinematic.attackScale&&pop.width==cinematic.width);
+    (*neutral.style)[0].strength=2;
+    assert(audioSynthesisProfiles(neutral)[0].attackScale>cinematic.attackScale);
+    (*neutral.style)[0].genre=8;
+    rejects([&]{audioSynthesisProfiles(neutral);});
+    // A changed model response cannot silently color a different locked score.
+    auto mismatched=locked;mismatched.plan.bpm=132;
+    rejects([&]{renderNeuralAudio(mismatched);});
+    rejects([&]{renderNeuralAudio(locked,nullptr,static_cast<AudioSynthesisMode>(99));});
     assert(audio.frames==32*audioGenerationSampleRate);
     assert(audio.wav.size()==44ull+audio.frames*4ull&&audio.peak>0&&audio.peak<.892&&audio.rms>0);
     verifyGeneratedAudio(audio);
@@ -43,7 +69,7 @@ int main(){
     other=source;other.replace(other.find("120"),3,"60");
     different=renderNeuralAudio(finalizeGeneration(other));
     assert(different.frames==audioGenerationMaxFrames&&different.wav.size()==12288044);
-    std::cout<<"Audio fixture: frames="<<audio.frames<<" peak="<<audio.peak<<" rms="<<audio.rms<<" max_frames="<<different.frames<<"\n";
+    std::cout<<"Audio fixture: frames="<<audio.frames<<" peak="<<audio.peak<<" rms="<<audio.rms<<" reference_rms="<<reference.rms<<" max_frames="<<different.frames<<"\n";
     // Reject malformed source MIDI, bad protocol and corrupted WAV.
     auto invalid=locked;invalid.midi[0]^=1;
     rejects([&]{renderNeuralAudio(invalid);});

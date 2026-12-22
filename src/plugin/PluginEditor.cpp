@@ -79,7 +79,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL AUDIO GENERATION / v0.5.0",juce::dontSendNotification);
+    subtitle_.setText("ADVANCED NEURAL AUDIO SYNTHESIS / v0.5.1",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -128,7 +128,7 @@ void NexusEditor::translate(){
     midiImport_.setButtonText(fr?"Analyser MIDI":"Analyze MIDI");midiClear_.setButtonText(fr?"Effacer MIDI":"Clear MIDI");
     generate_.setButtonText(fr?"Générer MIDI":"Generate MIDI");midiExport_.setButtonText(fr?"Exporter MIDI":"Export MIDI");
     audioGenerate_.setButtonText(fr?"Générer WAV":"Generate WAV");audioExport_.setButtonText(fr?"Exporter WAV":"Export WAV");
-    audioGenerate_.setTooltip(fr?"Composition neuronale et synthèse locale":"Neural composition and local synthesis");
+    audioGenerate_.setTooltip(fr?"Composition neuronale et synthèse avancée locale":"Neural composition and advanced local synthesis");
     instruction_.setTextToShowWhenEmpty(fr?"Décris ton objectif musical…":"Describe your musical goal…",juce::Colour(0xff8ba3bb));
 }
 void NexusEditor::refresh(){
@@ -214,7 +214,7 @@ void NexusEditor::run(bool generate,bool audio){
                 if(audio){
                     auto rendered=nexus::renderNeuralAudio(finalized,cancelled.get());
                     audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
-                        " s\nComposition neuronale, synthèse locale / Neural composition, local synthesis";
+                        " s\nComposition neuronale, synthèse avancée locale / Neural composition, advanced local synthesis";
                     wav=std::make_shared<const std::vector<std::uint8_t>>(std::move(rendered.wav));
                 }
                 midi=std::make_shared<const std::vector<std::uint8_t>>(std::move(finalized.midi));

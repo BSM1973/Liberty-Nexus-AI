@@ -83,10 +83,47 @@ void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c)
     if(!std::isfinite(audio.peak)||!std::isfinite(audio.rms)||l.peak<0.0001||l.peak>headroom+1.0/32768||
        std::abs(l.peak-audio.peak)>1e-10||std::abs(rms-audio.rms)>1e-10)reject();
 }
-GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::atomic_bool* c){
+std::array<AudioSynthesisProfile,4> audioSynthesisProfiles(const GenerationPlan& plan){
+    if(plan.protocolVersion!=9||!plan.style||!plan.arrangement||!plan.expression||!plan.orchestration||!plan.reasoning)reject();
+    // Original, intentionally bounded style presets in NEXUS9 genre order.
+    constexpr std::array<AudioSynthesisProfile,8> styles{{
+        {1.10,.90,1.00,1.08,1.10}, // pop
+        {1.25,.78,.85,1.10,1.22}, // rock
+        {1.22,.72,.72,1.02,1.18}, // funk
+        {.85,1.10,1.20,.95,.90}, // jazz
+        {.78,.85,.85,.85,1.24}, // hip-hop
+        {1.28,.75,1.15,1.18,1.14}, // electronic
+        {.92,1.42,1.55,1.25,.76}, // cinematic
+        {1.12,.80,.85,1.12,1.20} // Latin
+    }};
+    std::array<AudioSynthesisProfile,4> out{};
+    for(std::size_t i=0;i<4;++i){
+        const auto choice=(*plan.style)[i];
+        const auto energy=(*plan.arrangement)[i].energy;
+        const auto articulation=plan.expression->sections[i].articulation;
+        if(choice.genre<0||choice.genre>7||choice.strength<0||choice.strength>2||
+           energy<0||energy>2||articulation<0||articulation>3)reject();
+        const auto style=styles[choice.genre];const double blend=choice.strength*.5;
+        auto mix=[blend](double value){return 1+(value-1)*blend;};
+        out[i]={mix(style.brightness)*(1+.08*(energy-1)),mix(style.attackScale),
+                mix(style.releaseScale),mix(style.width),mix(style.transient)*(1+.08*(energy-1))};
+        constexpr std::array<double,4> attack{1.18,.75,1,.65},release{1.35,.65,1,.82};
+        out[i].attackScale*=attack[articulation];out[i].releaseScale*=release[articulation];
+    }
+    return out;
+}
+GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::atomic_bool* c,AudioSynthesisMode mode){
     check(c);
     if(score.plan.protocolVersion!=9)reject();
     verifyFinalGenerationMidi(score.music,score.midi);
+    const bool advanced=mode==AudioSynthesisMode::advanced;
+    if(!advanced&&mode!=AudioSynthesisMode::reference)reject();
+    // Bind synthesis conditioning to the same score that passed the final MIDI gate.
+    std::array<AudioSynthesisProfile,4> profiles{};
+    if(advanced){
+        if(encodeGeneratedMidi(renderGeneration(score.plan))!=score.midi)reject();
+        profiles=audioSynthesisProfiles(score.plan);
+    }
     const auto& m=score.music;
     const auto frames=frameAt(m.endTick,m.bpm);
     if(frames==0||frames>audioGenerationMaxFrames)reject();
@@ -108,13 +145,22 @@ GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::ato
         const auto len=end-begin;
         work+=len;if(work>96000000ull)reject();
         const auto timbre=drum?Voice{}:voice(n.program);
-        const auto left=std::sqrt((1-pans[track])/2),right=std::sqrt((1+pans[track])/2);
+        const auto profile=profiles[static_cast<std::size_t>(n.start/7680)];
+        const double pan=advanced?std::clamp(pans[track]*profile.width+(drum?0.0:(n.pitch%7-3)*.018),-.8,.8):pans[track];
+        const auto left=std::sqrt((1-pan)/2),right=std::sqrt((1+pan)/2);
         const auto gain=gains[track]*n.velocity/127.0;
         const double hz=440*std::pow(2.0,(n.pitch-69)/12.0);
-        const auto attack=std::max(1.0,(drum?.002:timbre.attack)*sr);
-        const auto release=std::max(1.0,std::min(drum?.025:.035,len/(2.0*sr))*sr);
+        const auto attack=std::max(1.0,(advanced?std::min((drum?.002:timbre.attack)*profile.attackScale*sr,len/2.0):(drum?.002:timbre.attack)*sr));
+        const auto release=std::max(1.0,std::min((drum?.025:.035)*(advanced?profile.releaseScale:1.0),len/(2.0*sr))*sr);
         const auto decay=timbre.decay>0?std::exp(-1.0/(timbre.decay*sr)):1.0;
-        double phase=0,amplitude=1,noisePrev=0;
+        double phase=0,amplitude=1,noisePrev=0,noiseLow=0,bodyPhase=0,spreadPhase=0;
+        double smoothExpression=127,smoothModulation=0;
+        const double smooth=1-std::exp(-1.0/(.012*sr));
+        const double brightness=profile.brightness*(.72+.48*n.velocity/127.0);
+        const bool doubled=n.program==40||n.program==41||n.program==42||n.program==48;
+        const double detune=1.003+profile.width*.001;
+        const double spectralDecay=std::exp(-1.0/(.075*sr));
+        double transient=1;
         unsigned seed=0x9e3779b9u^static_cast<unsigned>(n.start*131+n.pitch*113+n.track);
         const auto& cc=controls[track];std::size_t k=0;
         int expression=127,modulation=0;
@@ -124,7 +170,14 @@ GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::ato
             while(k<cc.size()&&cc[k].frame<=frame){
                 if(cc[k].number==1)modulation=cc[k].value;else expression=cc[k].value;++k;
             }
-            const auto envelope=std::min({1.0,i/attack,(len-1-i)/release});
+            auto envelope=std::min({1.0,i/attack,(len-1-i)/release});
+            if(advanced){
+                // Initialize at the true note-on controller values; subsequent events
+                // settle continuously over 12 ms instead of introducing a step.
+                if(i==0){smoothExpression=expression;smoothModulation=modulation;}
+                else{smoothExpression+=(expression-smoothExpression)*smooth;smoothModulation+=(modulation-smoothModulation)*smooth;}
+                envelope=envelope*envelope*(3-2*envelope);
+            }
             double sample=0;
             if(drum){
                 seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
@@ -135,11 +188,33 @@ GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::ato
                 else if(n.pitch==42){sample=(noise-noisePrev)*.65*std::exp(-time*65);}
                 else if(n.pitch==45){phase+=(89+54*std::exp(-time*20))/sr;sample=(.85*wave(phase)+.15*noise)*std::exp(-time*18);}
                 else reject();
+                if(advanced){
+                    // Filtered noise attacks and resonant body, not sampled drums.
+                    noiseLow+=.17*(noise-noiseLow);
+                    bodyPhase+=(n.pitch==36?71:n.pitch==38?205:n.pitch==45?116:4100)/static_cast<double>(sr);
+                    const double body=wave(bodyPhase)*std::exp(-time*30);
+                    if(n.pitch==36)sample=.88*sample+.10*body+.065*(noise-noiseLow)*std::exp(-time*210)*profile.transient;
+                    else if(n.pitch==38)sample=.78*sample+.15*body+.12*(noise-noiseLow)*std::exp(-time*70)*profile.transient;
+                    else if(n.pitch==42)sample=.77*sample+.15*(noise-noiseLow)*std::exp(-time*48)*profile.transient;
+                    else sample=.84*sample+.13*body+.08*noiseLow*std::exp(-time*40)*profile.transient;
+                }
                 noisePrev=noise;
             }else{
-                const auto vibrato=1+.0035*modulation/127.0*wave(i*5.2/sr);
+                const auto vibrato=1+.0035*(advanced?smoothModulation:modulation)/127.0*wave(i*5.2/sr);
                 phase+=hz*vibrato/sr;phase-=std::floor(phase);
-                sample=(wave(phase)+timbre.second*wave(2*phase)+timbre.third*wave(3*phase)+timbre.fourth*wave(4*phase))*.5*amplitude*expression/127.0;
+                if(advanced){
+                    const double color=brightness*(.80+.35*transient*profile.transient);
+                    // The generated register is <=96, but guard each partial explicitly.
+                    const auto partial=[&](int harmonic){return hz*vibrato*harmonic<sr*.45?wave(harmonic*phase):0.0;};
+                    sample=partial(1)+color*(timbre.second*partial(2)+timbre.third*partial(3)+timbre.fourth*partial(4)
+                        +.055*transient*profile.transient*partial(5)+.028*transient*partial(6));
+                    if(doubled){
+                        spreadPhase+=hz*vibrato*detune/sr;spreadPhase-=std::floor(spreadPhase);
+                        sample=.82*sample+.18*wave(spreadPhase);
+                    }
+                    sample*=.5*amplitude*smoothExpression/127.0;
+                    transient*=spectralDecay;
+                }else sample=(wave(phase)+timbre.second*wave(2*phase)+timbre.third*wave(3*phase)+timbre.fourth*wave(4*phase))*.5*amplitude*expression/127.0;
                 amplitude*=decay;
             }
             const auto v=sample*gain*envelope;

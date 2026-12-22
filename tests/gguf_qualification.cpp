@@ -395,6 +395,11 @@ int main(int argc,char** argv){
         throw std::runtime_error("Neural score audio render mismatch");
     std::cout<<"NEURAL_AUDIO_RENDER_PASS; frames="<<audio.frames<<" sample_rate="<<nexus::audioGenerationSampleRate
         <<" wav_bytes="<<audio.wav.size()<<" peak="<<audio.peak<<" rms="<<audio.rms<<" render_s="<<seconds(audioStart)<<"\n";
+    auto referenceAudio=nexus::renderNeuralAudio(finalized,cancel.get(),nexus::AudioSynthesisMode::reference);
+    if(referenceAudio.frames!=audio.frames||referenceAudio.wav==audio.wav||audio.peak>.892)
+        throw std::runtime_error("Advanced synthesis A/B gate failed");
+    std::cout<<"NEURAL_ADVANCED_SYNTHESIS_PASS; sections=4 frames="<<audio.frames
+        <<" reference_rms="<<referenceAudio.rms<<" advanced_rms="<<audio.rms<<" advanced_peak="<<audio.peak<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
