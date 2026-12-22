@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <tuple>
+#include <sstream>
 namespace nexus {
 namespace {
 constexpr unsigned sr=audioGenerationSampleRate;
@@ -112,8 +113,50 @@ std::array<AudioSynthesisProfile,4> audioSynthesisProfiles(const GenerationPlan&
     }
     return out;
 }
-GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::atomic_bool* c,AudioSynthesisMode mode){
+namespace {
+void validateTone(const AudioToneDesign& design){
+    for(auto p:design)for(int v:{p.color,p.filter,p.attack,p.width})if(v<0||v>3)reject();
+}
+constexpr std::array<std::string_view,7> toneLanes{"Accords/Chords","Basse/Bass","Mélodie/Lead","Batterie/Drums","Cordes/Strings","Bois/Winds","Cuivres/Brass"};
+}
+std::string_view audioToneGrammar() noexcept{
+    return R"GRAM(root ::= "TONE1\n" patch " " patch " " patch " " patch " " patch " " patch " " patch "\nEND"
+patch ::= digit digit digit digit
+digit ::= [0-3]
+)GRAM";
+}
+AudioToneDesign parseAudioToneDesign(std::string_view output){
+    // Exact 44 bytes; no prefixes, extras, ambiguous whitespace or defaults.
+    if(output.size()!=44||!output.starts_with("TONE1\n")||!output.ends_with("\nEND"))reject();
+    output.remove_prefix(6);
+    AudioToneDesign design;
+    for(std::size_t i=0;i<design.size();++i){
+        auto digit=[&](std::size_t j){const char v=output[j];if(v<'0'||v>'3')reject();return v-'0';};
+        design[i]={digit(0),digit(1),digit(2),digit(3)};
+        if(i+1<design.size()){if(output[4]!=' ')reject();output.remove_prefix(5);}
+    }
+    return design;
+}
+std::string audioTonePrompt(std::string_view request,const GenerationPlan& plan){
+    if(request.empty()||request.size()>1000||plan.protocolVersion!=9)reject();
+    std::string p="Design original synthesized timbres for the existing verified arrangement, not new notes. Output TONE1, newline, seven four-digit patches separated by single spaces for chords, bass, lead, drums, strings, winds, brass, then newline END. Each digit 0-3: color (0 dark,1 balanced,2 bright,3 rich), lowpass (0 mellow,1 smooth,2 open,3 air), attack (0 soft,1 natural,2 punch,3 sharp), stereo width (0 narrow,1 normal,2 wide,3 spacious). Choose complementary patches responsive to the user's goal and instruments; bass should stay narrow, percussion attack appropriate to the style. No prose or extra whitespace. Goal: ";
+    p+=request;p+="\n"+generatedOrchestrationSummary(plan)+"\n"+generatedStyleSummary(plan)+"\n"+generatedExpressionSummary(plan);
+    return p;
+}
+std::string audioToneSummary(const AudioToneDesign& design){
+    validateTone(design);
+    constexpr std::array<std::string_view,4> color{"Sombre/Dark","Équilibré/Balanced","Brillant/Bright","Riche/Rich"};
+    constexpr std::array<std::string_view,4> filter{"Doux/Mellow","Lissé/Smooth","Ouvert/Open","Air/Air"};
+    constexpr std::array<std::string_view,4> attack{"Doux/Soft","Naturel/Natural","Percutant/Punch","Vif/Sharp"};
+    constexpr std::array<std::string_view,4> width{"Étroit/Narrow","Normal/Normal","Large/Wide","Spatial/Spacious"};
+    std::ostringstream s;s<<"Sound design TONE1:";
+    for(std::size_t i=0;i<design.size();++i){auto p=design[i];s<<"\n"<<toneLanes[i]<<": "<<color[p.color]<<" / "<<filter[p.filter]<<" / "<<attack[p.attack]<<" / "<<width[p.width];}
+    return s.str();
+}
+namespace {
+GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c,AudioSynthesisMode mode,const AudioToneDesign* design){
     check(c);
+    if(design)validateTone(*design);
     if(score.plan.protocolVersion!=9)reject();
     verifyFinalGenerationMidi(score.music,score.midi);
     const bool advanced=mode==AudioSynthesisMode::advanced;
@@ -145,11 +188,19 @@ GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::ato
         const auto len=end-begin;
         work+=len;if(work>96000000ull)reject();
         const auto timbre=drum?Voice{}:voice(n.program);
-        const auto profile=profiles[static_cast<std::size_t>(n.start/7680)];
-        const double pan=advanced?std::clamp(pans[track]*profile.width+(drum?0.0:(n.pitch%7-3)*.018),-.8,.8):pans[track];
+        auto profile=profiles[static_cast<std::size_t>(n.start/7680)];
+        constexpr std::array<double,4> colorScale{.58,1,1.35,1.55},filterHz{900,3000,7500,15000};
+        constexpr std::array<double,4> attackScale{1.7,1,.65,.38},widthScale{.25,1,1.5,1.9};
+        const AudioTonePatch patch=design?(*design)[track]:AudioTonePatch{};
+        if(design){profile.brightness*=colorScale[patch.color];profile.attackScale*=attackScale[patch.attack];profile.width*=widthScale[patch.width];}
+        // Key tracking preserves high fundamentals even in dark patches; bounded
+        // one-pole filter avoids instability and post-note ringing.
+        double toneState=0;
+        const double pan=advanced?std::clamp(pans[track]*profile.width+(drum?(design?(n.pitch%7-3)*.035*profile.width:0.0):(n.pitch%7-3)*.018*(design?widthScale[patch.width]:1.0)),-.8,.8):pans[track];
         const auto left=std::sqrt((1-pan)/2),right=std::sqrt((1+pan)/2);
         const auto gain=gains[track]*n.velocity/127.0;
         const double hz=440*std::pow(2.0,(n.pitch-69)/12.0);
+        const auto toneCoefficient=1-std::exp(-2*pi*std::clamp(filterHz[patch.filter]+(drum?0.0:hz*.8),500.0,17000.0)/sr);
         const auto attack=std::max(1.0,(advanced?std::min((drum?.002:timbre.attack)*profile.attackScale*sr,len/2.0):(drum?.002:timbre.attack)*sr));
         const auto release=std::max(1.0,std::min((drum?.025:.035)*(advanced?profile.releaseScale:1.0),len/(2.0*sr))*sr);
         const auto decay=timbre.decay>0?std::exp(-1.0/(timbre.decay*sr)):1.0;
@@ -217,6 +268,14 @@ GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::ato
                 }else sample=(wave(phase)+timbre.second*wave(2*phase)+timbre.third*wave(3*phase)+timbre.fourth*wave(4*phase))*.5*amplitude*expression/127.0;
                 amplitude*=decay;
             }
+            if(design){
+                if(drum)sample*=.8+.2*colorScale[patch.color];
+                // Rich patches add controlled soft saturation, while other
+                // patches preserve the original dynamic envelope.
+                if(patch.color==3)sample=sample/(1+.18*std::abs(sample));
+                toneState+=toneCoefficient*(sample-toneState);
+                sample=toneState;
+            }
             const auto v=sample*gain*envelope;
             mix[2ull*frame]+=static_cast<float>(v*left);mix[2ull*frame+1]+=static_cast<float>(v*right);
         }
@@ -238,5 +297,12 @@ GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::ato
     }
     out.peak=level.peak;out.rms=std::sqrt(level.energy/(frames*2.0));
     verifyGeneratedAudio(out,c);return out;
+}
+}
+GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::atomic_bool* c,AudioSynthesisMode mode){
+    return render(score,c,mode,nullptr);
+}
+GeneratedAudio renderDesignedAudio(const FinalizedGeneration& score,const AudioToneDesign& design,const std::atomic_bool* c){
+    return render(score,c,AudioSynthesisMode::advanced,&design);
 }
 }

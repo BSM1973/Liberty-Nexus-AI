@@ -19,6 +19,15 @@ std::array<AudioSynthesisProfile,4> audioSynthesisProfiles(const GenerationPlan&
 // Reference mode retains the v0.5.0 renderer for A/B regression.
 GeneratedAudio renderNeuralAudio(const FinalizedGeneration&,const std::atomic_bool* cancelled=nullptr,
                                 AudioSynthesisMode mode=AudioSynthesisMode::advanced);
+// Independent grammar-constrained sound design, one patch per MIDI lane.
+struct AudioTonePatch {int color=1,filter=1,attack=1,width=1;};
+using AudioToneDesign=std::array<AudioTonePatch,7>;
+std::string_view audioToneGrammar() noexcept;
+std::string audioTonePrompt(std::string_view request,const GenerationPlan&);
+AudioToneDesign parseAudioToneDesign(std::string_view);
+std::string audioToneSummary(const AudioToneDesign&);
+GeneratedAudio renderDesignedAudio(const FinalizedGeneration&,const AudioToneDesign&,
+                                  const std::atomic_bool* cancelled=nullptr);
 // Strict PCM16 stereo RIFF inspection, including non-silence and headroom.
 void verifyGeneratedAudio(const GeneratedAudio&,const std::atomic_bool* cancelled=nullptr);
 }

@@ -400,6 +400,17 @@ int main(int argc,char** argv){
         throw std::runtime_error("Advanced synthesis A/B gate failed");
     std::cout<<"NEURAL_ADVANCED_SYNTHESIS_PASS; sections=4 frames="<<audio.frames
         <<" reference_rms="<<referenceAudio.rms<<" advanced_rms="<<audio.rms<<" advanced_peak="<<audio.peak<<"\n";
+    const auto toneStart=Clock::now();
+    auto tone=nexus::makeGgufToneModel(cancel,compute);
+    tone->load(std::filesystem::u8path(argv[1]));
+    const auto toneOutput=tone->infer(nexus::audioTonePrompt("Warm wide cinematic strings, controlled narrow bass, crisp funk drums; complementary original tones.",finalized.plan),"composer");
+    auto design=nexus::parseAudioToneDesign(toneOutput);
+    auto designedAudio=nexus::renderDesignedAudio(finalized,design,cancel.get());
+    if(designedAudio.frames!=audio.frames||designedAudio.wav==audio.wav||designedAudio.peak>.892)
+        throw std::runtime_error("Neural timbre design A/B gate failed");
+    std::cout<<"NEURAL_TIMBRE_DESIGN_PASS; patches=7 frames="<<designedAudio.frames
+        <<" rms="<<designedAudio.rms<<" peak="<<designedAudio.peak<<" elapsed_s="<<seconds(toneStart)
+        <<"\n"<<toneOutput<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

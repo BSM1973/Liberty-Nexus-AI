@@ -79,7 +79,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("ADVANCED NEURAL AUDIO SYNTHESIS / v0.5.1",juce::dontSendNotification);
+    subtitle_.setText("NEURAL TIMBRE & SOUND DESIGN / v0.5.2",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -128,7 +128,7 @@ void NexusEditor::translate(){
     midiImport_.setButtonText(fr?"Analyser MIDI":"Analyze MIDI");midiClear_.setButtonText(fr?"Effacer MIDI":"Clear MIDI");
     generate_.setButtonText(fr?"Générer MIDI":"Generate MIDI");midiExport_.setButtonText(fr?"Exporter MIDI":"Export MIDI");
     audioGenerate_.setButtonText(fr?"Générer WAV":"Generate WAV");audioExport_.setButtonText(fr?"Exporter WAV":"Export WAV");
-    audioGenerate_.setTooltip(fr?"Composition neuronale et synthèse avancée locale":"Neural composition and advanced local synthesis");
+    audioGenerate_.setTooltip(fr?"Composition et sound design neuronaux, synthèse locale":"Neural composition and sound design, local synthesis");
     instruction_.setTextToShowWhenEmpty(fr?"Décris ton objectif musical…":"Describe your musical goal…",juce::Colour(0xff8ba3bb));
 }
 void NexusEditor::refresh(){
@@ -192,12 +192,13 @@ void NexusEditor::run(bool generate,bool audio){
     auto id=agentId(agents_.getSelectedId());auto m=manager_.assigned(id);auto prompt=instruction_.getText().toStdString();if(!m||prompt.empty())return;
 #ifdef NEXUS_HAS_LLAMA
     generatedMidi_.reset();generatedAudio_.reset();refresh();
+    const auto soundGoal=prompt;
     try{prompt=generate?nexus::generationPrompt(prompt,id,musicalContext_):nexus::musicalPrompt(prompt,id,musicalContext_);}catch(const std::exception& e){state_.setText(str(e.what()),juce::dontSendNotification);return;}
     if(worker_.joinable())worker_.join();
     cancelled_=std::make_shared<std::atomic_bool>(false);
     busy_=true;refresh();state_.setText(audio?"Génération WAV locale / Local WAV generation…":generate?"Génération MIDI locale / Local MIDI generation…":"Inférence locale / Local inference…",juce::dontSendNotification);
     auto safe=juce::Component::SafePointer<NexusEditor>(this);
-    worker_=std::thread([safe,path=m->path,id,prompt,generate,audio,cancelled=cancelled_]{
+    worker_=std::thread([safe,path=m->path,id,prompt,soundGoal,generate,audio,cancelled=cancelled_]{
         std::string result;bool ok=false;
         std::shared_ptr<const std::vector<std::uint8_t>> midi,wav;
         try{
@@ -212,9 +213,13 @@ void NexusEditor::run(bool generate,bool audio){
                 const auto& music=finalized.music;
                 std::string audioSummary;
                 if(audio){
-                    auto rendered=nexus::renderNeuralAudio(finalized,cancelled.get());
+                    auto tone=nexus::makeGgufToneModel(cancelled);
+                    tone->load(path);
+                    const auto toneOutput=tone->infer(nexus::audioTonePrompt(soundGoal,plan),id);
+                    const auto design=nexus::parseAudioToneDesign(toneOutput);
+                    auto rendered=nexus::renderDesignedAudio(finalized,design,cancelled.get());
                     audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
-                        " s\nComposition neuronale, synthèse avancée locale / Neural composition, advanced local synthesis";
+                        " s\nComposition et sound design neuronaux, synthèse locale / Neural composition and sound design, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput;
                     wav=std::make_shared<const std::vector<std::uint8_t>>(std::move(rendered.wav));
                 }
                 midi=std::make_shared<const std::vector<std::uint8_t>>(std::move(finalized.midi));

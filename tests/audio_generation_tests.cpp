@@ -25,6 +25,35 @@ int main(){
     const auto reference=renderNeuralAudio(locked,nullptr,AudioSynthesisMode::reference);
     assert(reference.frames==audio.frames&&reference.wav!=audio.wav);
     verifyGeneratedAudio(reference);
+    const std::string tone="TONE1\n0123 1230 2301 3012 1111 2222 3333\nEND";
+    auto design=parseAudioToneDesign(tone);
+    assert(design[0].color==0&&design[0].width==3&&design[6].filter==3);
+    assert(audioTonePrompt("Warm narrow bass",locked.plan).find("Warm narrow bass")!=std::string::npos);
+    assert(audioToneSummary(design).find("Sound design TONE1")!=std::string::npos);
+    assert(audioToneGrammar().find("TONE1")!=std::string_view::npos);
+    for(const auto& badTone:std::array<std::string,5>{tone+" ",tone.substr(0,43),"TONE0"+tone.substr(5),"TONE1\n4123"+tone.substr(10),"TONE1\n0123:"+tone.substr(11)})
+        rejects([&]{parseAudioToneDesign(badTone);});
+    const auto designed=renderDesignedAudio(locked,design);
+    verifyGeneratedAudio(designed);
+    assert(designed.frames==audio.frames&&designed.wav!=audio.wav);
+    assert(renderDesignedAudio(locked,design).wav==designed.wav);
+    // Each of the four controls changes actual PCM on an active chord lane.
+    for(int parameter=0;parameter<4;++parameter){
+        auto changed=design;
+        auto& patch=changed[0];
+        switch(parameter){case 0:patch.color=3;break;case 1:patch.filter=3;break;case 2:patch.attack=0;break;case 3:patch.width=0;break;}
+        auto rendered=renderDesignedAudio(locked,changed);
+        assert(rendered.frames==designed.frames&&rendered.wav!=designed.wav);
+    }
+    auto invalidTone=design;invalidTone[0].color=-1;
+    rejects([&]{renderDesignedAudio(locked,invalidTone);});
+    std::atomic_bool toneCancelled{true};
+    bool toneStopped=false;try{renderDesignedAudio(locked,design,&toneCancelled);}catch(const std::runtime_error&){toneStopped=true;}
+    assert(toneStopped);
+    // Prior advanced renderer's measured output remains stable.
+    assert(std::abs(audio.peak-.390778)<.00008&&std::abs(audio.rms-.0374655)<.00001);
+    std::cout<<"TONE1 fixture: frames="<<designed.frames<<" peak="<<designed.peak<<" rms="<<designed.rms<<"\n";
+
     // v0.5.0 fixture measurements, tolerant of libm differences.
     assert(std::abs(reference.peak-.331879)<.00008);
     assert(std::abs(reference.rms-.0385978)<.00001);
