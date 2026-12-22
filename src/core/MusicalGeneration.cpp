@@ -94,8 +94,18 @@ int inRegister(int pitch,OrchestralInstrument instrument){
     while(pitch>instrument.high)pitch-=12;
     return pitch;
 }
+constexpr std::array<GeneratedStyleProfile,8> styles{{
+    {"Pop",       {8,-3,2,-3,3,-2,2,-2,6,-3,2,-3,3,-2,2,-2},  {0,2,4,0,-2,-2,0}, {90,90,95,100,100,95,90}, {2,4,0,0}},
+    {"Rock",      {8,-4,0,-3,10,-4,1,-3,8,-4,0,-3,10,-4,1,-3},{2,5,3,2,-3,-3,2}, {90,85,90,100,95,90,80},  {5,8,0,3}},
+    {"Funk",      {9,-5,3,6,-2,3,8,-4,7,-4,4,7,-2,4,9,-3},   {2,6,1,1,-1,1,3},  {60,65,80,100,85,80,65},  {4,3,5,0}},
+    {"Jazz",      {1,-3,2,5,5,-4,1,7,0,-3,2,5,6,-4,1,7},     {-2,1,4,-2,0,3,-1}, {80,95,95,100,95,95,75},  {-6,0,6,-3}},
+    {"Hip-hop",   {10,-4,1,-3,2,-4,5,-2,8,-3,0,-4,5,-3,3,-2}, {-2,6,1,1,-2,-2,-2},{85,95,90,100,100,90,90}, {8,5,-2,0}},
+    {"Electronic",{12,-4,2,-4,12,-4,3,-4,12,-4,2,-4,12,-4,3,-4},{0,5,2,2,-1,-1,0},{75,80,85,100,95,85,75},  {8,2,3,0}},
+    {"Cinematic", {5,-1,0,-1,0,-1,0,-1,3,-1,0,-1,0,-1,0,-1},  {0,-2,1,-3,5,3,5}, {100,100,100,100,100,100,95},{-3,-4,-5,3}},
+    {"Latin",     {7,0,2,5,0,-3,7,0,4,6,0,-3,7,0,3,5},       {3,4,2,0,-2,2,4},  {75,80,90,100,95,90,75},  {1,2,5,7}}
+}};
 void validate(const GenerationPlan& p){
-    if(!contains(tempos,p.bpm)||(p.protocolVersion<1||p.protocolVersion>7))reject();
+    if(!contains(tempos,p.bpm)||(p.protocolVersion<1||p.protocolVersion>8))reject();
     if(p.protocolVersion>=5){
         if(!p.arrangement)reject();
         for(const auto& section:*p.arrangement){
@@ -114,7 +124,7 @@ void validate(const GenerationPlan& p){
         }
         if(!active)reject();
     }else if(p.orchestration)reject();
-    if(p.protocolVersion==7){
+    if(p.protocolVersion>=7){
         if(!p.expression)reject();
         for(auto profile:p.expression->profiles)if(profile<0||profile>3)reject();
         for(auto e:p.expression->sections){
@@ -122,6 +132,15 @@ void validate(const GenerationPlan& p){
                e.modulation<0||e.modulation>3||e.humanization<0||e.humanization>2)reject();
         }
     }else if(p.expression)reject();
+    if(p.protocolVersion==8){
+        if(!p.style)reject();
+        bool active=false;
+        for(auto section:*p.style){
+            if(section.genre<0||section.genre>7||section.strength<0||section.strength>2)reject();
+            active|=section.strength!=0;
+        }
+        if(!active)reject();
+    }else if(p.style)reject();
     for(const auto& b:p.bars){
         if(b.melody1<60||b.melody1>83||b.melody2<60||b.melody2>83||
            b.rhythm<0||b.rhythm>3||!contains(velocities,b.velocity))reject();
@@ -202,8 +221,12 @@ OrchestralInstrument orchestralInstrument(int track,int choice){
     if(choice<0||choice>3)reject();
     return palette[paletteIndex(track)][static_cast<std::size_t>(choice)];
 }
+const GeneratedStyleProfile& generatedStyleProfile(int genre){
+    if(genre<0||genre>=static_cast<int>(styles.size()))reject();
+    return styles[static_cast<std::size_t>(genre)];
+}
 std::string_view generationGrammar() noexcept {
-    return R"GRAM(root ::= "NEXUS7\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nFORM\n" section "\n" section "\n" section "\n" section "\nORCH\n" choice choice choice choice choice choice "\n" orchestralform "\nEXPR\n" choice choice choice choice choice choice "\n" expr " " expr " " expr " " expr "\nEND"
+    return R"GRAM(root ::= "NEXUS8\nSTYLE\n" styleform "\n" tempo "\n" bar "\n" bar "\n" bar "\n" bar "\nFORM\n" section "\n" section "\n" section "\n" section "\nORCH\n" choice choice choice choice choice choice "\n" orchestralform "\nEXPR\n" choice choice choice choice choice choice "\n" expr " " expr " " expr " " expr "\nEND"
 tempo ::= "60" | "72" | "84" | "96" | "108" | "120" | "132" | "144" | "160"
 bar ::= pc " " mode " " chord " " chord " " rhythm " " velocity " | " h4 " | " h4 " | " swing " " drumbar
 pc ::= [0-9] | "10" | "11"
@@ -235,13 +258,16 @@ orch ::= [0-7] [0-2]
 orchactive ::= [1-7] [0-2]
 orchestralform ::= orchactive " " orch " " orch " " orch | orch " " orchactive " " orch " " orch | orch " " orch " " orchactive " " orch | orch " " orch " " orch " " orchactive
 expr ::= choice choice choice [0-2]
+stylecode ::= [0-7] [0-2]
+styleactive ::= [0-7] [1-2]
+styleform ::= styleactive " " stylecode " " stylecode " " stylecode | stylecode " " styleactive " " stylecode " " stylecode | stylecode " " stylecode " " styleactive " " stylecode | stylecode " " stylecode " " stylecode " " styleactive
 rhythm ::= [0-3]
 velocity ::= "60" | "70" | "80" | "90" | "100" | "110"
 )GRAM";
 }
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context){
     if(request.empty()||request.size()>1000)throw std::invalid_argument("Objectif de génération vide ou supérieur à 1000 octets.");
-    std::string p="Create an original sixteen-bar 4/4 arrangement from four generated source bars. Output NEXUS7, newline, BPM, newline, four source lines: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, accompaniment rhythm 0-3, velocity 60/70/80/90/100/110, space | space, first melody half, space | space, second melody half, space | space, swing digit 0 straight/1 light/2 strong, then four five-character beat codes separated by spaces. Each beat code is four lowercase hex masks (kick, snare, closed hat, low tom) then dynamics digit (0 normal, 1 accent, 2 ghost snare). Mask bits 1,2,4,8 are sixteenth positions 1,e,&,a; combine bits (f=all, 0=silent). Example 10500 = kick on 1, no snare, hats on 1 and &, no tom, normal. 04002 = ghost snare on &, other lanes silent. At least one drum hit per bar. Vary patterns, syncopations and tom fills. Bass rhythm 0=sustained, 1/2=quarter pulses, 3=kick-linked within chord boundaries. Each chord and melody half lasts two beats (four eighth-note units). In each melody half write 1-4 events separated by spaces, pitch:duration (MIDI 48-95 or R rest, duration 1-4 eighths, total exactly 4, at least one pitch). Use varied phrases, motifs, chord tones, passing notes and stepwise resolutions where appropriate. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). After four source bars write FORM on its own line, then four section lines (each four bars). Each line: role I intro/V verse/P prechorus/C chorus/B bridge/O outro, energy 0 soft/1 normal/2 strong, then four two-character cells separated by spaces. Each cell: source bar 1-4 then nonzero lowercase hex layer mask (1 chords, 2 bass, 4 melody, 8 drums; combine, f all). Example I 0 11 21 3b 4f builds layers. Vary order, density and energy; use contrasting sections and returns. Then ORCH on its own line, then six digits (each 0-3) choosing instruments in this order: chords piano/electric piano/nylon guitar/strings; bass acoustic/finger/pick/fretless; lead piano/violin/clarinet/flute; strings violin/viola/cello/ensemble; winds oboe/bassoon/clarinet/flute; brass trumpet/trombone/horn/ensemble. Next line four two-digit section codes: layer mask 0-7 (1 strings sustain chords, 2 winds double melody, 4 brass chord accents; combine), then register 0 low/1 middle/2 high. At least one section has orchestral layers. Example 11 31 72 00. Then EXPR on its own line, six profile digits 0 neutral/1 soft/2 strong/3 expressive for chords,bass,lead,strings,winds,brass. Next line four four-digit section codes: curve 0 flat/1 crescendo/2 decrescendo/3 arch; articulation 0 legato/1 staccato/2 tenuto/3 marcato; CC1 modulation depth 0-3; humanization 0-2. Example 1021 2130 3232 0200. Match phrasing and dynamics to each section. Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
+    std::string p="Create an original sixteen-bar 4/4 arrangement from four generated source bars. Output NEXUS8, newline, STYLE, newline, four two-digit style codes (one per future four-bar section): first digit 0 pop/1 rock/2 funk/3 jazz/4 hip-hop/5 electronic/6 cinematic/7 Latin; second digit 0 neutral/1 subtle/2 strong. At least one nonzero strength. Select based on the request, use fusion only where appropriate. Then BPM, newline, four source lines: intended tonic pitch class (C=0 to B=11), mode M/m, first chord root quality inversion, second chord root quality inversion, accompaniment rhythm 0-3, velocity 60/70/80/90/100/110, space | space, first melody half, space | space, second melody half, space | space, swing digit 0 straight/1 light/2 strong, then four five-character beat codes separated by spaces. Each beat code is four lowercase hex masks (kick, snare, closed hat, low tom) then dynamics digit (0 normal, 1 accent, 2 ghost snare). Mask bits 1,2,4,8 are sixteenth positions 1,e,&,a; combine bits (f=all, 0=silent). Example 10500 = kick on 1, no snare, hats on 1 and &, no tom, normal. 04002 = ghost snare on &, other lanes silent. At least one drum hit per bar. Vary patterns, syncopations and tom fills. Bass rhythm 0=sustained, 1/2=quarter pulses, 3=kick-linked within chord boundaries. Choose genre-appropriate original harmonic vocabulary, rhythm and phrasing: pop melodic hooks, rock backbeat, funk syncopation, jazz extended chords and swing, hip-hop sparse groove, electronic steady pulse, cinematic sustained textures, Latin syncopated percussion (not authentic genre guarantees). Each chord and melody half lasts two beats (four eighth-note units). In each melody half write 1-4 events separated by spaces, pitch:duration (MIDI 48-95 or R rest, duration 1-4 eighths, total exactly 4, at least one pitch). Use varied phrases, motifs, chord tones, passing notes and stepwise resolutions where appropriate. Quality codes: M major, m minor, s sus4, d diminished, a augmented, t sus2 (inversions 0-2); 7 dominant7, J major7, n minor7, h half-diminished7, o diminished7, 6 major6, x minor6, A add9 (0-3); 9 dominant9, Q major9, z minor9 (0-4). After four source bars write FORM on its own line, then four section lines (each four bars). Each line: role I intro/V verse/P prechorus/C chorus/B bridge/O outro, energy 0 soft/1 normal/2 strong, then four two-character cells separated by spaces. Each cell: source bar 1-4 then nonzero lowercase hex layer mask (1 chords, 2 bass, 4 melody, 8 drums; combine, f all). Example I 0 11 21 3b 4f builds layers. Vary order, density and energy; use contrasting sections and returns. Then ORCH on its own line, then six digits (each 0-3) choosing instruments in this order: chords piano/electric piano/nylon guitar/strings; bass acoustic/finger/pick/fretless; lead piano/violin/clarinet/flute; strings violin/viola/cello/ensemble; winds oboe/bassoon/clarinet/flute; brass trumpet/trombone/horn/ensemble. Next line four two-digit section codes: layer mask 0-7 (1 strings sustain chords, 2 winds double melody, 4 brass chord accents; combine), then register 0 low/1 middle/2 high. At least one section has orchestral layers. Example 11 31 72 00. Then EXPR on its own line, six profile digits 0 neutral/1 soft/2 strong/3 expressive for chords,bass,lead,strings,winds,brass. Next line four four-digit section codes: curve 0 flat/1 crescendo/2 decrescendo/3 arch; articulation 0 legato/1 staccato/2 tenuto/3 marcato; CC1 modulation depth 0-3; humanization 0-2. Example 1021 2130 3232 0200. Match phrasing and dynamics to each section. Finish END. BPM 60,72,84,96,108,120,132,144,160. No prose. Goal: ";
     p+=request;
     // Use existing context guidance, but never treat it as a generated score.
     return musicalPrompt(p,agent,context);
@@ -250,13 +276,24 @@ GenerationPlan parseGenerationPlan(std::string_view output){
     if(output.size()>1024)reject();
     auto version=take(output,'\n');
     GenerationPlan p;
-    if(version=="NEXUS7")p.protocolVersion=7;
+    if(version=="NEXUS8")p.protocolVersion=8;
+    else if(version=="NEXUS7")p.protocolVersion=7;
     else if(version=="NEXUS6")p.protocolVersion=6;
     else if(version=="NEXUS5")p.protocolVersion=5;
     else if(version=="NEXUS4")p.protocolVersion=4;
     else if(version=="NEXUS3")p.protocolVersion=3;
     else if(version=="NEXUS2")p.protocolVersion=2;
     else if(version!="NEXUS1")reject();
+    if(p.protocolVersion==8){
+        if(take(output,'\n')!="STYLE")reject();
+        auto line=take(output,'\n');std::array<GeneratedStyleSection,4> sections{};
+        for(std::size_t i=0;i<4;++i){
+            auto code=i<3?take(line,' '):line;
+            if(code.size()!=2||code[0]<'0'||code[0]>'7'||code[1]<'0'||code[1]>'2')reject();
+            sections[i]={code[0]-'0',code[1]-'0'};
+        }
+        p.style=sections;
+    }
     p.bpm=number(take(output,'\n'));
     for(auto& b:p.bars){
         auto line=take(output,'\n');
@@ -335,7 +372,7 @@ GenerationPlan parseGenerationPlan(std::string_view output){
         }
         p.orchestration=o;
     }
-    if(p.protocolVersion==7){
+    if(p.protocolVersion>=7){
         if(take(output,'\n')!="EXPR")reject();
         GeneratedExpression expression;
         auto profiles=take(output,'\n');if(profiles.size()!=6)reject();
@@ -605,6 +642,39 @@ std::string generatedExpressionSummary(const GenerationPlan& p){
     s<<". CC1/CC11 par piste active.";
     return s.str();
 }
+std::string generatedStyleSummary(const GenerationPlan& p){
+    validate(p);
+    if(!p.style)return "Style: no explicit profile.";
+    std::ostringstream s;s<<"Styles par section / section styles: ";
+    for(std::size_t i=0;i<4;++i){
+        if(i)s<<" / ";
+        auto choice=(*p.style)[i];
+        s<<roleNames[roleIndex((*p.arrangement)[i].role)]<<" "<<generatedStyleProfile(choice.genre).name
+         <<" ("<<(choice.strength==0?"neutral":choice.strength==1?"subtle":"strong")<<")";
+    }
+    s<<". Model-selected profiles, not genre classification.";
+    return s.str();
+}
+namespace {
+void applyStyle(GeneratedMusic& music,const std::array<GeneratedStyleSection,4>& plan){
+    for(auto& n:music.notes){
+        auto choice=plan[static_cast<std::size_t>(n.start/sectionTicks)];
+        if(!choice.strength)continue;
+        const auto& style=generatedStyleProfile(choice.genre);
+        auto slot=static_cast<std::size_t>(((n.start+60)/120)%16);
+        int delta=style.accents[slot]+style.trackBias[n.track-1];
+        if(n.track==4){
+            int drum=n.pitch==36?0:n.pitch==38?1:n.pitch==42?2:3;
+            delta+=style.drumBias[drum];
+        }
+        n.velocity=std::clamp(n.velocity+delta*choice.strength/2,1,127);
+        if(n.track!=4){
+            int gate=100-(100-style.gates[n.track-1])*choice.strength/2;
+            n.duration=std::max<std::int64_t>(1,n.duration*gate/100);
+        }
+    }
+}
+}
 GeneratedMusic renderGeneration(const GenerationPlan& p){
     validate(p);GeneratedMusic music;music.bpm=p.bpm;
     auto add=[&](int pitch,int velocity,int start,int length,int channel,int track,int program){
@@ -725,6 +795,7 @@ GeneratedMusic renderGeneration(const GenerationPlan& p){
         }
     }
     if(p.expression)applyExpression(music,*p.expression);
+    if(p.style)applyStyle(music,*p.style);
     return music;
 }
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic& music){

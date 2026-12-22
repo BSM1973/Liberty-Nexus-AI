@@ -41,6 +41,14 @@ struct GeneratedExpression {
     std::array<int,6> profiles{}; // chords, bass, lead, strings, winds, brass
     std::array<ExpressionSection,4> sections{};
 };
+struct GeneratedStyleSection { int genre=0,strength=0; };
+struct GeneratedStyleProfile {
+    std::string_view name;
+    std::array<int,16> accents; // sixteenth-grid velocity accents
+    std::array<int,7> trackBias,gates; // velocity offset and gate percentage by track
+    std::array<int,4> drumBias; // kick, snare, hat, tom
+};
+const GeneratedStyleProfile& generatedStyleProfile(int genre);
 struct GenerationPlan {
     int bpm=120;
     std::array<GenerationBar,4> bars{};
@@ -48,6 +56,7 @@ struct GenerationPlan {
     std::optional<std::array<GeneratedSection,4>> arrangement;
     std::optional<GeneratedOrchestration> orchestration;
     std::optional<GeneratedExpression> expression;
+    std::optional<std::array<GeneratedStyleSection,4>> style;
 };
 struct GeneratedMusic {
     std::vector<MusicalNote> notes;
@@ -81,6 +90,7 @@ GeneratedArrangementAnalysis analyzeGeneratedArrangement(const GenerationPlan&);
 std::string generatedArrangementSummary(const GenerationPlan&);
 std::string generatedOrchestrationSummary(const GenerationPlan&);
 std::string generatedExpressionSummary(const GenerationPlan&);
+std::string generatedStyleSummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }

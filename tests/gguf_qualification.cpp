@@ -148,11 +148,11 @@ int main(int argc,char** argv){
     const auto generationStart=Clock::now();
     auto gen=nexus::makeGgufGenerationModel(cancel,compute);
     gen->load(std::filesystem::u8path(argv[1]));
-    auto score=gen->infer(nexus::generationPrompt("Original sixteen-bar C minor arrangement, 120 BPM, enriched chords, melodic rests, swung drums and tom fills. Contrast intro, verse, chorus and outro, choose strings, winds and brass layers and registers; vary expression, phrasing, dynamics and modulation.","composer"),"composer");
+    auto score=gen->infer(nexus::generationPrompt("Original sixteen-bar C minor arrangement, 120 BPM, enriched chords, melodic rests, swung drums and tom fills. Contrast intro, verse, chorus and outro, choose strings, winds and brass layers and registers; vary expression, phrasing, dynamics and modulation; use original jazz-funk and cinematic style contrasts.","composer"),"composer");
     std::cout<<"NEURAL_SCORE_OUTPUT\n"<<score<<"\n";
     auto plan=nexus::parseGenerationPlan(score);
-    if(plan.protocolVersion!=7||!plan.arrangement||!plan.orchestration||!plan.expression)throw std::runtime_error("Neural arrangement protocol mismatch");
-    auto source=plan;source.protocolVersion=4;source.arrangement.reset();source.orchestration.reset();source.expression.reset();
+    if(plan.protocolVersion!=8||!plan.arrangement||!plan.orchestration||!plan.expression||!plan.style)throw std::runtime_error("Neural arrangement protocol mismatch");
+    auto source=plan;source.protocolVersion=4;source.arrangement.reset();source.orchestration.reset();source.expression.reset();source.style.reset();
     auto generated=nexus::renderGeneration(source);
     for(int tick=0;tick<7680;tick+=960){
         std::size_t count=0;
@@ -204,7 +204,7 @@ int main(int argc,char** argv){
     auto context=nexus::analyzeMusic(generated.notes,generated.ppq,gm,{},gt);
     if(midiBytes.size()<100||context.arrangement.laneCount!=4||context.endTick!=7680)
         throw std::runtime_error("Neural MIDI generation mismatch");
-    auto formPlan=plan;formPlan.protocolVersion=5;formPlan.orchestration.reset();formPlan.expression.reset();
+    auto formPlan=plan;formPlan.protocolVersion=5;formPlan.orchestration.reset();formPlan.expression.reset();formPlan.style.reset();
     auto arranged=nexus::renderGeneration(formPlan);
     auto form=nexus::analyzeGeneratedArrangement(plan);
     if(arranged.endTick!=30720||arranged.sections.size()!=4||form.bars!=16||form.sections!=4)
@@ -231,7 +231,7 @@ int main(int argc,char** argv){
     auto arrangedMidi=nexus::encodeGeneratedMidi(arranged);
     if(arranged.notes.size()!=expectedNotes||arranged.notes.empty()||arrangedMidi.size()<100)
         throw std::runtime_error("Neural arrangement export mismatch");
-    auto orchPlan=plan;orchPlan.protocolVersion=6;orchPlan.expression.reset();
+    auto orchPlan=plan;orchPlan.protocolVersion=6;orchPlan.expression.reset();orchPlan.style.reset();
     auto orchestra=nexus::renderGeneration(orchPlan);
     if(!orchestra.trackPrograms||orchestra.endTick!=30720||orchestra.sections.size()!=4)
         throw std::runtime_error("Neural orchestration dimensions mismatch");
@@ -279,7 +279,8 @@ int main(int argc,char** argv){
     if(!extraNotes||expectedOrchestra!=orchestra.notes.size()||orchestralMidi.size()<100||
        orchestralMidi[10]!=0||orchestralMidi[11]!=8)
         throw std::runtime_error("Neural orchestration export mismatch");
-    auto expressive=nexus::renderGeneration(plan);
+    auto expressionPlan=plan;expressionPlan.protocolVersion=7;expressionPlan.style.reset();
+    auto expressive=nexus::renderGeneration(expressionPlan);
     if(expressive.notes.size()!=orchestra.notes.size()||expressive.trackPrograms!=orchestra.trackPrograms||
        expressive.endTick!=orchestra.endTick||expressive.controls.empty())
         throw std::runtime_error("Neural expression dimensions mismatch");
@@ -337,6 +338,33 @@ int main(int argc,char** argv){
     auto expressionAnalysis=nexus::analyzeExpression(expressive.notes,expressive.ppq,expressive.controls,4);
     if(ccExpected!=expressive.controls.size()||expressionAnalysis.controlEvents!=ccExpected||
        expressiveMidi.size()<=100)throw std::runtime_error("Neural expression export mismatch");
+    auto styled=nexus::renderGeneration(plan);
+    if(styled.endTick!=expressive.endTick||styled.notes.size()!=expressive.notes.size()||
+       styled.trackPrograms!=expressive.trackPrograms||styled.controls.size()!=expressive.controls.size())
+        throw std::runtime_error("Neural style dimensions mismatch");
+    std::size_t activeNotes=0;
+    for(std::size_t i=0;i<styled.notes.size();++i){
+        auto n=expressive.notes[i],e=styled.notes[i];
+        if(n.pitch!=e.pitch||n.track!=e.track||n.channel!=e.channel||n.program!=e.program||n.start!=e.start)
+            throw std::runtime_error("Neural style changed source identity");
+        auto choice=(*plan.style)[static_cast<std::size_t>(n.start/7680)];
+        const auto& profile=nexus::generatedStyleProfile(choice.genre);
+        int delta=profile.accents[static_cast<std::size_t>(((n.start+60)/120)%16)]+profile.trackBias[n.track-1];
+        if(n.track==4)delta+=profile.drumBias[n.pitch==36?0:n.pitch==38?1:n.pitch==42?2:3];
+        int velocity=std::clamp(n.velocity+delta*choice.strength/2,1,127);
+        int gate=n.track==4?100:100-(100-profile.gates[n.track-1])*choice.strength/2;
+        if(e.velocity!=velocity||e.duration!=std::max<std::int64_t>(1,n.duration*gate/100))
+            throw std::runtime_error("Neural style accent or gate mismatch");
+        if(choice.strength)++activeNotes;
+    }
+    for(std::size_t i=0;i<styled.controls.size();++i){
+        auto a=styled.controls[i],b=expressive.controls[i];
+        if(a.tick!=b.tick||a.track!=b.track||a.channel!=b.channel||a.kind!=b.kind||a.number!=b.number||a.value!=b.value)
+            throw std::runtime_error("Style changed expression controllers");
+    }
+    auto styledMidi=nexus::encodeGeneratedMidi(styled);
+    if(!activeNotes||styledMidi.size()<100)throw std::runtime_error("Neural style export mismatch");
+    std::cout<<"NEURAL_STYLE_GENERATION_PASS; styled_notes="<<activeNotes<<" midi_bytes="<<styledMidi.size()<<"\n";
     std::cout<<"NEURAL_EXPRESSION_GENERATION_PASS; notes="<<expressive.notes.size()
         <<" cc_events="<<ccExpected<<" midi_bytes="<<expressiveMidi.size()<<"\n";
     std::cout<<"NEURAL_ORCHESTRATION_GENERATION_PASS; orchestral_notes="<<orchestra.notes.size()
