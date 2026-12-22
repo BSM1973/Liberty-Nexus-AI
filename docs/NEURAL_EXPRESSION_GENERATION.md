@@ -9,3 +9,16 @@ CC11 and CC1 are exported at every quarter note (16 samples per four-bar section
 The generation token budget is 576 with a 1,472-token input limit to reserve space in the existing 2,048-token context. Ordinary conversational inference retains 1,536 input and 256 output tokens. No new model/dependencies or realtime DSP changes. The model generates control/profile parameters rather than free continuous performance data; interpolation is a deterministic implementation at beat resolution. Actual CC response depends on receiving instruments. Musical quality and physical DAW playback remain unqualified.
 
 Regression tests validate all section modes, independent profile values, exact MIDI note/CC round-trip, controls before simultaneous note-ons, unchanged percussion and bass timing, deterministic rendering, 2,016-note/768-CC maximum, invalid data and older protocol behavior. The real local GGUF benchmark verifies the full source, arrangement and orchestration path plus every transformed note and generated controller against its NEXUS7 plan.
+
+## Windows build recovery
+
+The v0.4.6 Windows plug-in, native inference and real benchmark jobs all failed
+while compiling the qualification executable: the Windows SDK's function-like
+`min` macro expanded the new `std::min(step, 15-step)` call (MSVC C2589).
+macOS CPU/Metal benchmark and the three core jobs passed. The qualification
+translation unit now defines NOMINMAX before any headers and checks that no
+min/max macros leak from the Windows SDK. No musical calculations, tests,
+dependency versions or benchmark gates were removed. A Linux compile-only
+reproduction with minimal stand-in Windows headers confirmed the original
+macro collision and the corrected source; the actual Windows build is still
+required for qualification.

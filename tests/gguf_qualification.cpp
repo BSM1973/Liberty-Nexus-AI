@@ -1,3 +1,7 @@
+// Prevent the Windows SDK min/max macros from rewriting std::min/std::max.
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
 #include <algorithm>
 #include "nexus/GgufModel.h"
 #include "nexus/MusicalGeneration.h"
@@ -9,6 +13,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#if defined(min) || defined(max)
+#error "Windows min/max macros must be disabled for the GGUF qualification test."
+#endif
 #else
 #include <sys/resource.h>
 #endif
