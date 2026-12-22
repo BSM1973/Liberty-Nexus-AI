@@ -78,7 +78,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL REASONING GENERATION / v0.4.8",juce::dontSendNotification);
+    subtitle_.setText("NEURAL GENERATION FINAL LOCK / v0.4.9",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -185,9 +185,10 @@ void NexusEditor::run(bool generate){
             });
             nexus::LocalInference backend(std::move(model));backend.load(path);result=backend.execute(prompt,id);
             if(generate){
-                auto plan=nexus::parseGenerationPlan(result);
-                auto music=nexus::renderGeneration(plan);
-                midi=std::make_shared<const std::vector<std::uint8_t>>(nexus::encodeGeneratedMidi(music));
+                auto finalized=nexus::finalizeGeneration(result);
+                const auto& plan=finalized.plan;
+                const auto& music=finalized.music;
+                midi=std::make_shared<const std::vector<std::uint8_t>>(std::move(finalized.midi));
                 result=std::to_string(music.endTick/(4*music.ppq))+" mesures / bars - "+std::to_string(plan.bpm)+" BPM - "+std::to_string(music.notes.size())+
                     " notes - "+std::to_string(music.trackPrograms?7:4)+" pistes / tracks\n\n"+"Motifs sources / Source motifs\n"+nexus::generatedHarmonySummary(plan)+"\n\n"+nexus::generatedMelodySummary(plan)+"\n\n"+nexus::generatedRhythmSummary(plan)+"\n\n"+nexus::generatedArrangementSummary(plan)+"\n\n"+nexus::generatedOrchestrationSummary(plan)+"\n\n"+nexus::generatedExpressionSummary(plan)+"\n\n"+nexus::generatedStyleSummary(plan)+"\n\n"+nexus::generatedReasoningSummary(plan)+"\n\n"+result+"\n\nExporter MIDI / Export MIDI";
             }

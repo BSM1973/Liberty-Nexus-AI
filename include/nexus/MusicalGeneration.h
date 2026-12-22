@@ -102,4 +102,14 @@ GeneratedReasoningReview reviewGeneratedReasoning(const GenerationPlan&);
 std::string generatedReasoningSummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
+// Final live protocol: legacy parsers/renderers remain available for replay.
+struct FinalizedGeneration {
+    GenerationPlan plan;
+    GeneratedMusic music;
+    std::vector<std::uint8_t> midi;
+};
+inline constexpr std::size_t finalGenerationMaxMidiBytes=65536;
+// Independent bounded reader: throws on any mismatch with the rendered score.
+void verifyFinalGenerationMidi(const GeneratedMusic&,std::span<const std::uint8_t>);
+FinalizedGeneration finalizeGeneration(std::string_view output);
 }

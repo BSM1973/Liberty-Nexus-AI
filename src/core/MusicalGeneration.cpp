@@ -8,6 +8,7 @@
 #include <limits>
 #include <cmath>
 #include <bit>
+#include <utility>
 namespace nexus {
 namespace {
 constexpr int ppq=480,barTicks=4*ppq,totalTicks=4*barTicks,arrangedTicks=16*barTicks;
@@ -995,5 +996,112 @@ std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic& music){
         eot(t,duration-last);chunk(out,"MTrk",t);
     }
     return out;
+}
+
+namespace {
+[[noreturn]] void rejectMidi(){throw std::invalid_argument("Export MIDI final invalide.");}
+class MidiReader {
+    std::span<const std::uint8_t> remaining_;
+public:
+    explicit MidiReader(std::span<const std::uint8_t> bytes):remaining_(bytes){}
+    bool empty() const{return remaining_.empty();}
+    unsigned byte(){
+        if(empty())rejectMidi();
+        const auto v=remaining_.front();remaining_=remaining_.subspan(1);return v;
+    }
+    void expect(unsigned v){if(byte()!=v)rejectMidi();}
+    void text(std::string_view s){for(unsigned char c:s)expect(c);}
+    unsigned big(unsigned count){unsigned v=0;while(count--)v=(v<<8)|byte();return v;}
+    unsigned delta(){
+        unsigned v=0;
+        for(int i=0;i<4;++i){
+            const auto b=byte();
+            if(i==0&&b==0x80)rejectMidi(); // no noncanonical leading zero
+            v=(v<<7)|(b&127);
+            if(!(b&128))return v;
+        }
+        rejectMidi();
+    }
+    MidiReader chunk(std::string_view label){
+        text(label);const auto n=big(4);
+        if(n>remaining_.size())rejectMidi();
+        MidiReader r(remaining_.first(n));remaining_=remaining_.subspan(n);return r;
+    }
+    void meta(unsigned type,std::string_view payload){
+        expect(0xff);expect(type);if(delta()!=payload.size())rejectMidi();text(payload);
+    }
+    void end(unsigned ticks){
+        if(delta()!=ticks)rejectMidi();
+        expect(0xff);expect(0x2f);expect(0);if(!empty())rejectMidi();
+    }
+};
+}
+void verifyFinalGenerationMidi(const GeneratedMusic& music,std::span<const std::uint8_t> midi){
+    // NEXUS9 only: exact 16 bars, seven musical tracks plus conductor.
+    if(midi.empty()||midi.size()>finalGenerationMaxMidiBytes||music.ppq!=ppq||
+       music.endTick!=arrangedTicks||!contains(tempos,music.bpm)||!music.trackPrograms||
+       music.sections.size()!=4||music.notes.empty()||music.notes.size()>2016||
+       music.controls.size()>768)rejectMidi();
+    using Event=std::tuple<unsigned,unsigned,unsigned,unsigned>; // tick, status class, pitch/CC, value
+    std::array<std::vector<Event>,7> expected;
+    for(const auto& n:music.notes){
+        if(n.track<1||n.track>7||n.channel!=midiChannels[n.track-1]||
+           n.program!=(*music.trackPrograms)[n.track-1]||n.pitch<0||n.pitch>127||
+           n.velocity<1||n.velocity>127||n.start<0||n.start>=arrangedTicks||
+           n.duration<=0||n.duration>arrangedTicks-n.start)rejectMidi();
+        expected[n.track-1].emplace_back(n.start,2,n.pitch,n.velocity);
+        expected[n.track-1].emplace_back(n.start+n.duration,0,n.pitch,0);
+    }
+    for(const auto& c:music.controls){
+        if(c.track<1||c.track>7||c.track==4||c.channel!=midiChannels[c.track-1]||
+           c.kind!=ExpressionEventKind::controlChange||(c.number!=1&&c.number!=11)||
+           c.value<0||c.value>127||c.tick<0||c.tick>=arrangedTicks)rejectMidi();
+        expected[c.track-1].emplace_back(c.tick,1,c.number,c.value);
+    }
+    MidiReader reader(midi);
+    auto h=reader.chunk("MThd");
+    if(h.big(2)!=1||h.big(2)!=8||h.big(2)!=ppq||!h.empty())rejectMidi();
+    auto conductor=reader.chunk("MTrk");
+    conductor.expect(0);conductor.expect(0xff);conductor.expect(0x51);conductor.expect(3);
+    if(conductor.big(3)!=60000000u/static_cast<unsigned>(music.bpm))rejectMidi();
+    for(unsigned b:{0,0xff,0x58,4,4,2,24,8})conductor.expect(b);
+    unsigned last=0;
+    for(std::size_t i=0;i<4;++i){
+        const auto& m=music.sections[i];const unsigned tick=static_cast<unsigned>(i)*4*barTicks;
+        if(m.tick!=tick||conductor.delta()!=tick-last)rejectMidi();
+        conductor.meta(6,roleNames[roleIndex(m.role)]);last=tick;
+    }
+    conductor.end(arrangedTicks-last);
+    constexpr std::array<std::string_view,7> names{"Chords","Bass","Melody","Drums","Strings","Winds","Brass"};
+    for(std::size_t i=0;i<7;++i){
+        auto t=reader.chunk("MTrk");t.expect(0);t.meta(3,names[i]);
+        const int program=(*music.trackPrograms)[i];
+        if(i==3){if(program!=-1)rejectMidi();}
+        else{
+            const auto& choices=palette[paletteIndex(static_cast<int>(i)+1)];
+            if(std::none_of(choices.begin(),choices.end(),[&](auto x){return x.program==program;}))rejectMidi();
+            t.expect(0);t.expect(0xc0+midiChannels[i]-1);t.expect(program);
+        }
+        auto& events=expected[i];std::sort(events.begin(),events.end());
+        last=0;std::array<bool,128> active{};std::array<int,128> ccTicks{};ccTicks.fill(-1);
+        for(auto [tick,kind,pitch,value]:events){
+            if(t.delta()!=tick-last)rejectMidi();
+            const unsigned status=kind==0?0x80:kind==1?0xb0:0x90;
+            t.expect(status+midiChannels[i]-1);t.expect(pitch);t.expect(value);last=tick;
+            if(kind==1){if(ccTicks[pitch]==static_cast<int>(tick))rejectMidi();ccTicks[pitch]=static_cast<int>(tick);}
+            else{if(active[pitch]==(kind==2))rejectMidi();active[pitch]=kind==2;}
+        }
+        if(std::any_of(active.begin(),active.end(),[](bool v){return v;}))rejectMidi();
+        t.end(arrangedTicks-last);
+    }
+    if(!reader.empty())rejectMidi();
+}
+FinalizedGeneration finalizeGeneration(std::string_view output){
+    auto plan=parseGenerationPlan(output);
+    if(plan.protocolVersion!=9||!plan.arrangement||!plan.orchestration||!plan.expression||!plan.style||!plan.reasoning)reject();
+    auto music=renderGeneration(plan);
+    auto midi=encodeGeneratedMidi(music);
+    verifyFinalGenerationMidi(music,midi);
+    return {std::move(plan),std::move(music),std::move(midi)};
 }
 }

@@ -385,6 +385,10 @@ int main(int argc,char** argv){
     auto reasonedMidi=nexus::encodeGeneratedMidi(reasoned);
     if(reasonedMidi!=expectedMidi||reasoned.endTick!=30720||reasonedMidi.size()<100)
         throw std::runtime_error("Neural reasoning rendered selection mismatch");
+    auto finalized=nexus::finalizeGeneration(score);
+    if(finalized.midi!=reasonedMidi||finalized.plan.protocolVersion!=9)
+        throw std::runtime_error("Final neural generation lock mismatch");
+    std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
     std::cout<<"NEURAL_STYLE_GENERATION_PASS; styled_notes="<<activeNotes<<" midi_bytes="<<styledMidi.size()<<"\n";
