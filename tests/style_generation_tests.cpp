@@ -64,6 +64,6 @@ int main(){
     invalid=source;invalid.replace(invalid.find("STYLE"),5,"STYLF");rejects([&]{parseGenerationPlan(invalid);});
     rejects([&]{parseGenerationPlan(source.substr(0,source.size()-1));});
     rejects([&]{generatedStyleProfile(-1);});
-    assert(generationGrammar().find("NEXUS8")!=std::string_view::npos);
+    assert(generationGrammar().find("NEXUS9")!=std::string_view::npos);
     assert(generationPrompt("Fusion jazz funk","composer").find("Fusion jazz funk")!=std::string::npos);
 }

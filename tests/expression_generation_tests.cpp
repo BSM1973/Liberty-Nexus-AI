@@ -109,5 +109,5 @@ int main(){
     badMidi=m;badMidi.controls.front().value=128;rejects([&]{encodeGeneratedMidi(badMidi);});
     badMidi=m;badMidi.controls.front().number=64;rejects([&]{encodeGeneratedMidi(badMidi);});
     badMidi=m;badMidi.controls.front().track=4;rejects([&]{encodeGeneratedMidi(badMidi);});
-    assert(generationGrammar().find("NEXUS8")!=std::string_view::npos);
+    assert(generationGrammar().find("NEXUS9")!=std::string_view::npos);
 }

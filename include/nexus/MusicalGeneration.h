@@ -49,6 +49,12 @@ struct GeneratedStyleProfile {
     std::array<int,4> drumBias; // kick, snare, hat, tom
 };
 const GeneratedStyleProfile& generatedStyleProfile(int genre);
+struct GeneratedReasoningSection { int goal=0;std::array<int,4> alternative{}; };
+struct GeneratedReasoningDecision { int primaryScore=0,alternativeScore=0;bool alternativeSelected=false; };
+struct GeneratedReasoningReview {
+    std::array<GeneratedSection,4> form{};
+    std::array<GeneratedReasoningDecision,4> decisions{};
+};
 struct GenerationPlan {
     int bpm=120;
     std::array<GenerationBar,4> bars{};
@@ -57,6 +63,7 @@ struct GenerationPlan {
     std::optional<GeneratedOrchestration> orchestration;
     std::optional<GeneratedExpression> expression;
     std::optional<std::array<GeneratedStyleSection,4>> style;
+    std::optional<std::array<GeneratedReasoningSection,4>> reasoning;
 };
 struct GeneratedMusic {
     std::vector<MusicalNote> notes;
@@ -91,6 +98,8 @@ std::string generatedArrangementSummary(const GenerationPlan&);
 std::string generatedOrchestrationSummary(const GenerationPlan&);
 std::string generatedExpressionSummary(const GenerationPlan&);
 std::string generatedStyleSummary(const GenerationPlan&);
+GeneratedReasoningReview reviewGeneratedReasoning(const GenerationPlan&);
+std::string generatedReasoningSummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }
