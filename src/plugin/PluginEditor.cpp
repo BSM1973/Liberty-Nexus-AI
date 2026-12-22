@@ -79,7 +79,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL TIMBRE & SOUND DESIGN / v0.5.2",juce::dontSendNotification);
+    subtitle_.setText("NEURAL INSTRUMENT GENERATION / v0.5.3",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -217,9 +217,13 @@ void NexusEditor::run(bool generate,bool audio){
                     tone->load(path);
                     const auto toneOutput=tone->infer(nexus::audioTonePrompt(soundGoal,plan),id);
                     const auto design=nexus::parseAudioToneDesign(toneOutput);
-                    auto rendered=nexus::renderDesignedAudio(finalized,design,cancelled.get());
+                    auto instrument=nexus::makeGgufInstrumentModel(cancelled);
+                    instrument->load(path);
+                    const auto instrumentOutput=instrument->infer(nexus::instrumentPrompt(soundGoal,plan,design),id);
+                    const auto instruments=nexus::parseInstrumentDesign(instrumentOutput);
+                    auto rendered=nexus::renderInstrumentAudio(finalized,design,instruments,cancelled.get());
                     audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
-                        " s\nComposition et sound design neuronaux, synthèse locale / Neural composition and sound design, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput;
+                        " s\nComposition, timbres et instruments neuronaux, synthèse locale / Neural composition, tones and instruments, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput+"\n\n"+nexus::instrumentSummary(instruments)+"\n"+instrumentOutput;
                     wav=std::make_shared<const std::vector<std::uint8_t>>(std::move(rendered.wav));
                 }
                 midi=std::make_shared<const std::vector<std::uint8_t>>(std::move(finalized.midi));

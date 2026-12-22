@@ -411,6 +411,18 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_TIMBRE_DESIGN_PASS; patches=7 frames="<<designedAudio.frames
         <<" rms="<<designedAudio.rms<<" peak="<<designedAudio.peak<<" elapsed_s="<<seconds(toneStart)
         <<"\n"<<toneOutput<<"\n";
+    const auto instrumentStart=Clock::now();
+    auto instrumentModel=nexus::makeGgufInstrumentModel(cancel,compute);
+    instrumentModel->load(std::filesystem::u8path(argv[1]));
+    const auto instrumentOutput=instrumentModel->infer(nexus::instrumentPrompt("Original expressive instrument bodies; resonant strings, defined bass and crisp drums.",finalized.plan,design),"composer");
+    auto instruments=nexus::parseInstrumentDesign(instrumentOutput);
+    if(nexus::serializeInstrumentDesign(instruments)!=instrumentOutput)throw std::runtime_error("Instrument preset roundtrip failed");
+    auto instrumentAudio=nexus::renderInstrumentAudio(finalized,design,instruments,cancel.get());
+    if(instrumentAudio.frames!=designedAudio.frames||instrumentAudio.wav==designedAudio.wav||instrumentAudio.peak>.892)
+        throw std::runtime_error("Neural instrument generation gate failed");
+    std::cout<<"NEURAL_INSTRUMENT_GENERATION_PASS; instruments=7 frames="<<instrumentAudio.frames
+        <<" rms="<<instrumentAudio.rms<<" peak="<<instrumentAudio.peak<<" elapsed_s="<<seconds(instrumentStart)
+        <<"\n"<<instrumentOutput<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

@@ -154,9 +154,85 @@ std::string audioToneSummary(const AudioToneDesign& design){
     return s.str();
 }
 namespace {
-GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c,AudioSynthesisMode mode,const AudioToneDesign* design){
+void validateInstruments(const InstrumentDesign& design){
+    for(auto p:design)for(int v:{p.excitation,p.body,p.motion,p.release})if(v<0||v>3)reject();
+}
+enum class InstrumentFamily {keys,plucked,bowed,wind,brass,drums};
+struct BodyModel {InstrumentFamily family;double modalRatio,modalLevel,noise,decaySeconds;};
+BodyModel bodyModel(int program,bool drum){
+    if(drum)return {InstrumentFamily::drums,1.73,.18,.12,.19};
+    switch(program){
+        case 0:return {InstrumentFamily::keys,2.016,.26,.025,.32};
+        case 4:return {InstrumentFamily::keys,3.027,.32,.015,.42};
+        case 24:return {InstrumentFamily::plucked,2.006,.25,.10,.24};
+        case 32:return {InstrumentFamily::plucked,2.002,.20,.08,.28};
+        case 33:return {InstrumentFamily::plucked,3.004,.24,.055,.21};
+        case 34:return {InstrumentFamily::plucked,3.008,.29,.12,.14};
+        case 35:return {InstrumentFamily::plucked,2.001,.18,.035,.40};
+        case 40:return {InstrumentFamily::bowed,3,.28,.05,.80};
+        case 41:return {InstrumentFamily::bowed,2,.30,.055,.85};
+        case 42:return {InstrumentFamily::bowed,2,.33,.06,.90};
+        case 48:return {InstrumentFamily::bowed,3,.26,.035,1.10};
+        case 68:return {InstrumentFamily::wind,3,.32,.11,.44};
+        case 70:return {InstrumentFamily::wind,2,.26,.085,.55};
+        case 71:return {InstrumentFamily::wind,3,.34,.075,.46};
+        case 73:return {InstrumentFamily::wind,2,.15,.13,.60};
+        case 56:return {InstrumentFamily::brass,4,.34,.055,.42};
+        case 57:return {InstrumentFamily::brass,3,.33,.045,.50};
+        case 60:return {InstrumentFamily::brass,2,.22,.035,.65};
+        case 61:return {InstrumentFamily::brass,3,.30,.04,.55};
+        default:reject();
+    }
+}
+}
+std::string_view instrumentGrammar() noexcept{
+    return R"GRAM(root ::= "INST1\n" patch " " patch " " patch " " patch " " patch " " patch " " patch "\nEND"
+patch ::= digit digit digit digit
+digit ::= [0-3]
+)GRAM";
+}
+InstrumentDesign parseInstrumentDesign(std::string_view output){
+    if(output.size()!=44||!output.starts_with("INST1\n")||!output.ends_with("\nEND"))reject();
+    output.remove_prefix(6);InstrumentDesign result;
+    for(std::size_t i=0;i<result.size();++i){
+        auto digit=[&](std::size_t j){const auto v=output[j];if(v<'0'||v>'3')reject();return v-'0';};
+        result[i]={digit(0),digit(1),digit(2),digit(3)};
+        if(i+1<result.size()){if(output[4]!=' ')reject();output.remove_prefix(5);}
+    }
+    return result;
+}
+std::string serializeInstrumentDesign(const InstrumentDesign& design){
+    validateInstruments(design);std::string out="INST1\n";
+    for(std::size_t i=0;i<design.size();++i){
+        if(i)out+=' ';
+        const auto p=design[i];
+        for(auto v:{p.excitation,p.body,p.motion,p.release})out+=static_cast<char>('0'+v);
+    }
+    return out+"\nEND";
+}
+std::string instrumentPrompt(std::string_view request,const GenerationPlan& plan,const AudioToneDesign& tones){
+    if(request.empty()||request.size()>1000||plan.protocolVersion!=9)reject();
+    std::string p="Construct seven original procedural instruments for an existing arrangement. Keep notes, tempo and selected GM instruments unchanged. Output INST1, newline, seven four-digit patches separated by spaces (chords, bass, lead, drums, strings, winds, brass), newline END. Each digit 0-3: excitation (0 gentle,1 natural,2 energetic,3 textured), resonant body (0 dry,1 balanced,2 resonant,3 full), movement (0 stable,1 slow,2 expressive,3 animated), release (0 tight,1 natural,2 sustained,3 long). Select complementary values suited to each instrument family, musical style and tone design. No prose. Goal: ";
+    p+=request;p+="\n"+generatedOrchestrationSummary(plan)+"\n"+generatedStyleSummary(plan)+"\n"+audioToneSummary(tones);
+    return p;
+}
+std::string instrumentSummary(const InstrumentDesign& design){
+    validateInstruments(design);
+    constexpr std::array<std::string_view,4> excitation{"Doux/Gentle","Naturel/Natural","Énergique/Energetic","Texturé/Textured"};
+    constexpr std::array<std::string_view,4> body{"Sec/Dry","Équilibré/Balanced","Résonant/Resonant","Plein/Full"};
+    constexpr std::array<std::string_view,4> motion{"Stable/Stable","Lent/Slow","Expressif/Expressive","Animé/Animated"};
+    constexpr std::array<std::string_view,4> release{"Court/Tight","Naturel/Natural","Soutenu/Sustained","Long/Long"};
+    std::ostringstream s;s<<"Instruments INST1:";
+    for(std::size_t i=0;i<design.size();++i){auto p=design[i];s<<"\n"<<toneLanes[i]<<": "<<excitation[p.excitation]<<" / "<<body[p.body]<<" / "<<motion[p.motion]<<" / "<<release[p.release];}
+    return s.str();
+}
+namespace {
+GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c,AudioSynthesisMode mode,const AudioToneDesign* design,
+                      const InstrumentDesign* instruments=nullptr,int soloLane=0){
     check(c);
     if(design)validateTone(*design);
+    if(instruments)validateInstruments(*instruments);
+    if(soloLane<0||soloLane>7||(soloLane&&!instruments))reject();
     if(score.plan.protocolVersion!=9)reject();
     verifyFinalGenerationMidi(score.music,score.midi);
     const bool advanced=mode==AudioSynthesisMode::advanced;
@@ -178,7 +254,8 @@ GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c
     constexpr std::array<double,7> gains{.12,.23,.17,.23,.09,.10,.10};
     std::uint64_t work=0;
     for(const auto& n:m.notes){
-        check(c);const auto track=static_cast<unsigned>(n.track-1);
+        check(c);if(soloLane&&n.track!=soloLane)continue;
+        const auto track=static_cast<unsigned>(n.track-1);
         const bool drum=n.track==4;
         const auto begin=frameAt(n.start,m.bpm);
         auto end=frameAt(n.start+n.duration,m.bpm);
@@ -202,7 +279,9 @@ GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c
         const double hz=440*std::pow(2.0,(n.pitch-69)/12.0);
         const auto toneCoefficient=1-std::exp(-2*pi*std::clamp(filterHz[patch.filter]+(drum?0.0:hz*.8),500.0,17000.0)/sr);
         const auto attack=std::max(1.0,(advanced?std::min((drum?.002:timbre.attack)*profile.attackScale*sr,len/2.0):(drum?.002:timbre.attack)*sr));
-        const auto release=std::max(1.0,std::min((drum?.025:.035)*(advanced?profile.releaseScale:1.0),len/(2.0*sr))*sr);
+        constexpr std::array<double,4> releaseScale{.42,1.0,1.8,3.0};
+        const auto instrument=instruments?(*instruments)[track]:InstrumentPatch{};
+        const auto release=std::max(1.0,std::min((drum?.025:.035)*(advanced?profile.releaseScale:1.0)*(instruments?releaseScale[instrument.release]:1.0),len/(2.0*sr))*sr);
         const auto decay=timbre.decay>0?std::exp(-1.0/(timbre.decay*sr)):1.0;
         double phase=0,amplitude=1,noisePrev=0,noiseLow=0,bodyPhase=0,spreadPhase=0;
         double smoothExpression=127,smoothModulation=0;
@@ -212,6 +291,17 @@ GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c
         const double detune=1.003+profile.width*.001;
         const double spectralDecay=std::exp(-1.0/(.075*sr));
         double transient=1;
+        const auto body=instruments?bodyModel(n.program,drum):BodyModel{};
+        constexpr std::array<double,4> excitationLevel{.30,.65,1.05,1.45},bodyLevel{.15,.42,.68,.95};
+        constexpr std::array<double,4> motionLevel{0,.025,.065,.115},motionRate{0,2.1,4.7,7.3};
+        const double motionDepth=motionLevel[instrument.motion],movement=motionRate[instrument.motion];
+        const double bodyHz=drum?(n.pitch==36?85:n.pitch==38?190:n.pitch==45?137:3200):hz*body.modalRatio;
+        const double modalStep=std::min(bodyHz,sr*.4)/sr;
+        const double bodyDecay=instruments?std::exp(-1.0/(body.decaySeconds*sr)):1.0;
+        const double exciteDecay=std::exp(-1.0/(.027*sr));
+        double modalPhase=0,modalEnvelope=1,exciteEnvelope=1,textureState=0;
+        unsigned textureSeed=0x6d2b79f5u^static_cast<unsigned>(n.start*257+n.pitch*113+n.track);
+
         unsigned seed=0x9e3779b9u^static_cast<unsigned>(n.start*131+n.pitch*113+n.track);
         const auto& cc=controls[track];std::size_t k=0;
         int expression=127,modulation=0;
@@ -268,6 +358,24 @@ GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c
                 }else sample=(wave(phase)+timbre.second*wave(2*phase)+timbre.third*wave(3*phase)+timbre.fourth*wave(4*phase))*.5*amplitude*expression/127.0;
                 amplitude*=decay;
             }
+            if(instruments){
+                // Family-specific modal oscillator and texture excitation; no
+                // feedback loop, allocations, or persistent state between notes.
+                textureSeed^=textureSeed<<13;textureSeed^=textureSeed>>17;textureSeed^=textureSeed<<5;
+                const double white=static_cast<double>(textureSeed)/2147483648.0-1;
+                textureState+=.12*(white-textureState);
+                const double motion=movement>0?wave(i*movement/sr):0;
+                modalPhase+=modalStep*(1+.003*motionDepth*motion);modalPhase-=std::floor(modalPhase);
+                const bool sustained=body.family==InstrumentFamily::bowed||body.family==InstrumentFamily::wind||body.family==InstrumentFamily::brass;
+                const double sustain=sustained?.45+.55*modalEnvelope:modalEnvelope;
+                const double texture=(white-textureState)*body.noise*excitationLevel[instrument.excitation]*
+                    (sustained?.35+.65*exciteEnvelope:exciteEnvelope);
+                const double dynamic=drum?1.0:smoothExpression/127.0;
+                const double modal=wave(modalPhase)*body.modalLevel*bodyLevel[instrument.body]*sustain;
+                const double strike=(body.family==InstrumentFamily::keys||body.family==InstrumentFamily::plucked||drum)?1.0:.5;
+                sample=(sample*.88+dynamic*(modal+strike*texture))*(1+motionDepth*motion);
+                modalEnvelope*=bodyDecay;exciteEnvelope*=exciteDecay;
+            }
             if(design){
                 if(drum)sample*=.8+.2*colorScale[patch.color];
                 // Rich patches add controlled soft saturation, while other
@@ -304,5 +412,9 @@ GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::ato
 }
 GeneratedAudio renderDesignedAudio(const FinalizedGeneration& score,const AudioToneDesign& design,const std::atomic_bool* c){
     return render(score,c,AudioSynthesisMode::advanced,&design);
+}
+GeneratedAudio renderInstrumentAudio(const FinalizedGeneration& score,const AudioToneDesign& tone,const InstrumentDesign& instruments,
+                                     const std::atomic_bool* c,int soloLane){
+    return render(score,c,AudioSynthesisMode::advanced,&tone,&instruments,soloLane);
 }
 }

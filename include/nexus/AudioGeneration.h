@@ -28,6 +28,18 @@ AudioToneDesign parseAudioToneDesign(std::string_view);
 std::string audioToneSummary(const AudioToneDesign&);
 GeneratedAudio renderDesignedAudio(const FinalizedGeneration&,const AudioToneDesign&,
                                   const std::atomic_bool* cancelled=nullptr);
+// Independent instrument construction; parameters are reusable, not sampled audio.
+struct InstrumentPatch {int excitation=1,body=1,motion=1,release=1;};
+using InstrumentDesign=std::array<InstrumentPatch,7>;
+std::string_view instrumentGrammar() noexcept;
+std::string instrumentPrompt(std::string_view request,const GenerationPlan&,const AudioToneDesign&);
+InstrumentDesign parseInstrumentDesign(std::string_view);
+std::string serializeInstrumentDesign(const InstrumentDesign&);
+std::string instrumentSummary(const InstrumentDesign&);
+// soloLane=0 mixes the arrangement; 1..7 isolates an active instrument lane,
+// retaining the original tempo and duration. No score mutation.
+GeneratedAudio renderInstrumentAudio(const FinalizedGeneration&,const AudioToneDesign&,const InstrumentDesign&,
+                                     const std::atomic_bool* cancelled=nullptr,int soloLane=0);
 // Strict PCM16 stereo RIFF inspection, including non-silence and headroom.
 void verifyGeneratedAudio(const GeneratedAudio&,const std::atomic_bool* cancelled=nullptr);
 }

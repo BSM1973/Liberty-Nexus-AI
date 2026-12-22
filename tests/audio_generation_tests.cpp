@@ -35,6 +35,49 @@ int main(){
         rejects([&]{parseAudioToneDesign(badTone);});
     const auto designed=renderDesignedAudio(locked,design);
     verifyGeneratedAudio(designed);
+    const std::string instrumentText="INST1\n0123 1230 2301 3012 1111 2222 3333\nEND";
+    auto instruments=parseInstrumentDesign(instrumentText);
+    assert(serializeInstrumentDesign(instruments)==instrumentText);
+    assert(instruments[0].excitation==0&&instruments[0].release==3&&instruments[6].body==3);
+    assert(instrumentPrompt("Original instruments",locked.plan,design).find("Original instruments")!=std::string::npos);
+    assert(instrumentSummary(instruments).find("Instruments INST1")!=std::string::npos);
+    assert(instrumentGrammar().find("INST1")!=std::string_view::npos);
+    for(const auto& badPatch:std::array<std::string,5>{instrumentText+" ",instrumentText.substr(0,43),
+         "INST0"+instrumentText.substr(5),"INST1\n4123"+instrumentText.substr(10),"INST1\n0123:"+instrumentText.substr(11)})
+        rejects([&]{parseInstrumentDesign(badPatch);});
+    const auto instrumentMix=renderInstrumentAudio(locked,design,instruments);
+    verifyGeneratedAudio(instrumentMix);
+    assert(instrumentMix.frames==designed.frames&&instrumentMix.wav!=designed.wav);
+    assert(renderInstrumentAudio(locked,design,instruments).wav==instrumentMix.wav);
+    // Solo lane retains arrangement duration, isolates the instrument, and
+    // demonstrates that all four generated controls affect actual samples.
+    const auto solo=renderInstrumentAudio(locked,design,instruments,nullptr,1);
+    verifyGeneratedAudio(solo);
+    assert(solo.frames==instrumentMix.frames&&solo.wav!=instrumentMix.wav);
+    auto unrelated=instruments;unrelated[1].body=(unrelated[1].body+1)%4;
+    assert(renderInstrumentAudio(locked,design,unrelated,nullptr,1).wav==solo.wav);
+    for(int lane=2;lane<=7;++lane){
+        const auto isolated=renderInstrumentAudio(locked,design,instruments,nullptr,lane);
+        verifyGeneratedAudio(isolated);
+        assert(isolated.frames==instrumentMix.frames&&isolated.wav!=solo.wav);
+    }
+    for(int parameter=0;parameter<4;++parameter){
+        auto changed=instruments;auto& patch=changed[0];
+        switch(parameter){case 0:patch.excitation=3;break;case 1:patch.body=3;break;case 2:patch.motion=0;break;case 3:patch.release=0;break;}
+        const auto modified=renderInstrumentAudio(locked,design,changed,nullptr,1);
+        assert(modified.frames==solo.frames&&modified.wav!=solo.wav);
+    }
+    auto invalidInstrument=instruments;invalidInstrument[0].body=4;
+    rejects([&]{renderInstrumentAudio(locked,design,invalidInstrument);});
+    rejects([&]{serializeInstrumentDesign(invalidInstrument);});
+    rejects([&]{renderInstrumentAudio(locked,design,instruments,nullptr,8);});
+    std::atomic_bool instrumentsCancelled{true};bool instrumentStopped=false;
+    try{renderInstrumentAudio(locked,design,instruments,&instrumentsCancelled);}catch(const std::runtime_error&){instrumentStopped=true;}
+    assert(instrumentStopped);
+    // TONE1 v0.5.2 measurements remain stable.
+    assert(std::abs(designed.peak-.359283)<.00008&&std::abs(designed.rms-.0362494)<.00001);
+    std::cout<<"INST1 fixture: frames="<<instrumentMix.frames<<" peak="<<instrumentMix.peak<<" rms="<<instrumentMix.rms<<"\n";
+
     assert(designed.frames==audio.frames&&designed.wav!=audio.wav);
     assert(renderDesignedAudio(locked,design).wav==designed.wav);
     // Each of the four controls changes actual PCM on an active chord lane.
