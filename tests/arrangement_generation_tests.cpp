@@ -107,5 +107,5 @@ int main(){
     rejects([&]{parseGenerationPlan(source.substr(0,source.size()-1));});
     auto invalidMidi=m;invalidMidi.sections[1].tick+=1;rejects([&]{encodeGeneratedMidi(invalidMidi);});
     invalidMidi=m;invalidMidi.endTick=7680;rejects([&]{encodeGeneratedMidi(invalidMidi);});
-    assert(generationGrammar().find("NEXUS6")!=std::string_view::npos);
+    assert(generationGrammar().find("NEXUS7")!=std::string_view::npos);
 }

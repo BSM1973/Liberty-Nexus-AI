@@ -36,12 +36,18 @@ struct GeneratedOrchestration {
 };
 struct OrchestralInstrument { int program,low,high;std::string_view name; };
 OrchestralInstrument orchestralInstrument(int track,int choice);
+struct ExpressionSection { int curve=0,articulation=2,modulation=0,humanization=0; };
+struct GeneratedExpression {
+    std::array<int,6> profiles{}; // chords, bass, lead, strings, winds, brass
+    std::array<ExpressionSection,4> sections{};
+};
 struct GenerationPlan {
     int bpm=120;
     std::array<GenerationBar,4> bars{};
     int protocolVersion=1;
     std::optional<std::array<GeneratedSection,4>> arrangement;
     std::optional<GeneratedOrchestration> orchestration;
+    std::optional<GeneratedExpression> expression;
 };
 struct GeneratedMusic {
     std::vector<MusicalNote> notes;
@@ -49,6 +55,7 @@ struct GeneratedMusic {
     std::int64_t endTick=7680;
     std::vector<GeneratedSectionMarker> sections;
     std::optional<std::array<int,7>> trackPrograms;
+    std::vector<ExpressionEvent> controls;
 };
 std::string_view generationGrammar() noexcept;
 std::string generationPrompt(std::string_view request,std::string_view agent,const std::optional<MusicalContext>& context={});
@@ -73,6 +80,7 @@ struct GeneratedArrangementAnalysis {
 GeneratedArrangementAnalysis analyzeGeneratedArrangement(const GenerationPlan&);
 std::string generatedArrangementSummary(const GenerationPlan&);
 std::string generatedOrchestrationSummary(const GenerationPlan&);
+std::string generatedExpressionSummary(const GenerationPlan&);
 GeneratedMusic renderGeneration(const GenerationPlan&);
 std::vector<std::uint8_t> encodeGeneratedMidi(const GeneratedMusic&);
 }

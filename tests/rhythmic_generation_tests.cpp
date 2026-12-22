@@ -59,5 +59,5 @@ int main(){
     bad=source;bad.replace(bad.find("10501 04002 a0000 000f1"),23,"00000 00000 00000 00000");rejects([&]{parseGenerationPlan(bad);});
     bad=source;bad.replace(bad.find("10501"),5,"1050");rejects([&]{parseGenerationPlan(bad);});
     rejects([&]{parseGenerationPlan(source.substr(0,source.size()-1));});
-    assert(generationGrammar().find("NEXUS6")!=std::string_view::npos);
+    assert(generationGrammar().find("NEXUS7")!=std::string_view::npos);
 }
