@@ -1,0 +1,167 @@
+#include "nexus/AudioGeneration.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <tuple>
+namespace nexus {
+namespace {
+constexpr unsigned sr=audioGenerationSampleRate;
+constexpr double pi=3.14159265358979323846,headroom=0.891;
+constexpr unsigned tableSize=2048;
+[[noreturn]] void reject(){throw std::invalid_argument("Audio généré invalide ou hors limites.");}
+void check(const std::atomic_bool* c){if(c&&c->load(std::memory_order_relaxed))throw std::runtime_error("Rendu audio annulé.");}
+const auto& sineTable(){
+    static const auto t=[]{
+        std::array<float,tableSize+1> a{};
+        for(unsigned i=0;i<tableSize;++i)a[i]=static_cast<float>(std::sin(2*pi*i/tableSize));
+        a[tableSize]=a[0];return a;
+    }();
+    return t;
+}
+double wave(double phase){
+    phase-=std::floor(phase);const double x=phase*tableSize;
+    const auto i=static_cast<unsigned>(x);
+    const auto& t=sineTable();return t[i]+(t[i+1]-t[i])*(x-i);
+}
+struct Voice {double second,third,fourth,attack,decay;};
+Voice voice(int program){
+    switch(program){
+        case 0:return {.32,.16,.08,.008,1.3};
+        case 4:return {.04,.42,.07,.012,1.8};
+        case 24:return {.50,.22,.11,.004,.65};
+        case 32:return {.26,.08,.04,.012,.8};
+        case 33:return {.45,.09,.04,.006,1.1};
+        case 34:return {.65,.18,.12,.004,.9};
+        case 35:return {.17,.08,.03,.021,1.6};
+        case 40:return {.35,.42,.22,.035,0};
+        case 41:return {.42,.32,.16,.045,0};
+        case 42:return {.36,.22,.12,.052,0};
+        case 48:return {.25,.27,.12,.075,0};
+        case 68:return {.35,.25,.16,.029,0};
+        case 70:return {.46,.15,.07,.040,0};
+        case 71:return {.05,.40,.04,.033,0};
+        case 73:return {.08,.025,.01,.025,0};
+        case 56:return {.60,.40,.24,.018,0};
+        case 57:return {.52,.30,.15,.025,0};
+        case 60:return {.29,.18,.07,.044,0};
+        case 61:return {.47,.28,.16,.032,0};
+        default:reject();
+    }
+}
+unsigned frameAt(std::int64_t tick,int bpm){
+    // Use the same integer microseconds/quarter as the verified SMF conductor.
+    const auto micros=60000000u/static_cast<unsigned>(bpm);
+    return static_cast<unsigned>((static_cast<std::uint64_t>(tick)*micros*sr+240000000ull)/480000000ull);
+}
+void le(std::vector<std::uint8_t>& out,unsigned v,unsigned n){while(n--){out.push_back(static_cast<std::uint8_t>(v));v>>=8;}}
+void tag(std::vector<std::uint8_t>& out,std::string_view s){out.insert(out.end(),s.begin(),s.end());}
+unsigned read(std::span<const std::uint8_t> b,unsigned i,unsigned n){
+    if(i>b.size()||n>b.size()-i)reject();
+    unsigned v=0;for(unsigned j=0;j<n;++j)v|=static_cast<unsigned>(b[i+j])<<(8*j);return v;
+}
+void tagAt(std::span<const std::uint8_t> b,unsigned i,std::string_view s){
+    if(i>b.size()||s.size()>b.size()-i||!std::equal(s.begin(),s.end(),b.begin()+i))reject();
+}
+struct Control {unsigned frame;int number,value;};
+struct Level {double peak=0,energy=0;};
+void collect(Level& l,int sample){const double v=sample/32768.0;l.peak=std::max(l.peak,std::abs(v));l.energy+=v*v;}
+}
+void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c){
+    check(c);const std::span<const std::uint8_t> b(audio.wav);
+    if(audio.frames==0||audio.frames>audioGenerationMaxFrames||b.size()!=44ull+audio.frames*4ull)reject();
+    tagAt(b,0,"RIFF");tagAt(b,8,"WAVEfmt ");tagAt(b,36,"data");
+    if(read(b,4,4)!=b.size()-8||read(b,16,4)!=16||read(b,20,2)!=1||read(b,22,2)!=2||
+       read(b,24,4)!=sr||read(b,28,4)!=sr*4||read(b,32,2)!=4||read(b,34,2)!=16||
+       read(b,40,4)!=audio.frames*4)reject();
+    Level l;
+    for(unsigned i=44;i<b.size();i+=2){
+        if(((i-44)&16383u)==0)check(c);
+        const auto v=read(b,i,2);collect(l,v>=32768?static_cast<int>(v)-65536:static_cast<int>(v));
+    }
+    const auto rms=std::sqrt(l.energy/(audio.frames*2.0));
+    if(!std::isfinite(audio.peak)||!std::isfinite(audio.rms)||l.peak<0.0001||l.peak>headroom+1.0/32768||
+       std::abs(l.peak-audio.peak)>1e-10||std::abs(rms-audio.rms)>1e-10)reject();
+}
+GeneratedAudio renderNeuralAudio(const FinalizedGeneration& score,const std::atomic_bool* c){
+    check(c);
+    if(score.plan.protocolVersion!=9)reject();
+    verifyFinalGenerationMidi(score.music,score.midi);
+    const auto& m=score.music;
+    const auto frames=frameAt(m.endTick,m.bpm);
+    if(frames==0||frames>audioGenerationMaxFrames)reject();
+    std::array<std::vector<Control>,7> controls;
+    for(auto e:m.controls)controls[e.track-1].push_back({frameAt(e.tick,m.bpm),e.number,e.value});
+    for(auto& a:controls)std::sort(a.begin(),a.end(),[](auto x,auto y){return std::tie(x.frame,x.number)<std::tie(y.frame,y.number);});
+    std::vector<float> mix(static_cast<std::size_t>(frames)*2,0.f);
+    constexpr std::array<double,7> pans{-.34,0,.12,0,-.52,.46,.25};
+    constexpr std::array<double,7> gains{.12,.23,.17,.23,.09,.10,.10};
+    std::uint64_t work=0;
+    for(const auto& n:m.notes){
+        check(c);const auto track=static_cast<unsigned>(n.track-1);
+        const bool drum=n.track==4;
+        const auto begin=frameAt(n.start,m.bpm);
+        auto end=frameAt(n.start+n.duration,m.bpm);
+        // Short synthesized percussion tails, bounded by the score end.
+        if(drum)end=std::min(frames,std::max(end,begin+static_cast<unsigned>(n.pitch==42?sr/12:sr/5)));
+        if(begin>=end||end>frames)reject();
+        const auto len=end-begin;
+        work+=len;if(work>96000000ull)reject();
+        const auto timbre=drum?Voice{}:voice(n.program);
+        const auto left=std::sqrt((1-pans[track])/2),right=std::sqrt((1+pans[track])/2);
+        const auto gain=gains[track]*n.velocity/127.0;
+        const double hz=440*std::pow(2.0,(n.pitch-69)/12.0);
+        const auto attack=std::max(1.0,(drum?.002:timbre.attack)*sr);
+        const auto release=std::max(1.0,std::min(drum?.025:.035,len/(2.0*sr))*sr);
+        const auto decay=timbre.decay>0?std::exp(-1.0/(timbre.decay*sr)):1.0;
+        double phase=0,amplitude=1,noisePrev=0;
+        unsigned seed=0x9e3779b9u^static_cast<unsigned>(n.start*131+n.pitch*113+n.track);
+        const auto& cc=controls[track];std::size_t k=0;
+        int expression=127,modulation=0;
+        for(unsigned i=0;i<len;++i){
+            if((i&4095u)==0)check(c);
+            const auto frame=begin+i;
+            while(k<cc.size()&&cc[k].frame<=frame){
+                if(cc[k].number==1)modulation=cc[k].value;else expression=cc[k].value;++k;
+            }
+            const auto envelope=std::min({1.0,i/attack,(len-1-i)/release});
+            double sample=0;
+            if(drum){
+                seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
+                const double noise=static_cast<double>(seed)/2147483648.0-1;
+                const double time=static_cast<double>(i)/sr;
+                if(n.pitch==36){phase+=(48+100*std::exp(-time*38))/sr;sample=wave(phase)*std::exp(-time*22);}
+                else if(n.pitch==38){phase+=175.0/sr;sample=(.74*noise+.26*wave(phase))*std::exp(-time*25);}
+                else if(n.pitch==42){sample=(noise-noisePrev)*.65*std::exp(-time*65);}
+                else if(n.pitch==45){phase+=(89+54*std::exp(-time*20))/sr;sample=(.85*wave(phase)+.15*noise)*std::exp(-time*18);}
+                else reject();
+                noisePrev=noise;
+            }else{
+                const auto vibrato=1+.0035*modulation/127.0*wave(i*5.2/sr);
+                phase+=hz*vibrato/sr;phase-=std::floor(phase);
+                sample=(wave(phase)+timbre.second*wave(2*phase)+timbre.third*wave(3*phase)+timbre.fourth*wave(4*phase))*.5*amplitude*expression/127.0;
+                amplitude*=decay;
+            }
+            const auto v=sample*gain*envelope;
+            mix[2ull*frame]+=static_cast<float>(v*left);mix[2ull*frame+1]+=static_cast<float>(v*right);
+        }
+    }
+    // Scan and attenuate only when necessary; no hard clipping.
+    double peak=0;
+    for(std::size_t i=0;i<mix.size();++i){if((i&8191u)==0)check(c);if(!std::isfinite(mix[i]))reject();peak=std::max(peak,std::abs(static_cast<double>(mix[i])));}
+    if(peak<.0001)reject();
+    const auto scale=std::min(1.0,headroom/peak);
+    GeneratedAudio out;out.frames=frames;out.wav.reserve(44ull+frames*4ull);
+    tag(out.wav,"RIFF");le(out.wav,36+frames*4,4);tag(out.wav,"WAVEfmt ");le(out.wav,16,4);
+    le(out.wav,1,2);le(out.wav,2,2);le(out.wav,sr,4);le(out.wav,sr*4,4);le(out.wav,4,2);le(out.wav,16,2);
+    tag(out.wav,"data");le(out.wav,frames*4,4);
+    Level level;
+    for(std::size_t i=0;i<mix.size();++i){
+        if((i&8191u)==0)check(c);
+        const int v=static_cast<int>(std::lround(mix[i]*scale*32767));
+        collect(level,v);le(out.wav,static_cast<std::uint16_t>(v),2);
+    }
+    out.peak=level.peak;out.rms=std::sqrt(level.energy/(frames*2.0));
+    verifyGeneratedAudio(out,c);return out;
+}
+}

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include "nexus/GgufModel.h"
 #include "nexus/MusicalGeneration.h"
+#include "nexus/AudioGeneration.h"
 #include <chrono>
 #include <iostream>
 #include <filesystem>
@@ -388,6 +389,12 @@ int main(int argc,char** argv){
     auto finalized=nexus::finalizeGeneration(score);
     if(finalized.midi!=reasonedMidi||finalized.plan.protocolVersion!=9)
         throw std::runtime_error("Final neural generation lock mismatch");
+    const auto audioStart=Clock::now();
+    auto audio=nexus::renderNeuralAudio(finalized,cancel.get());
+    if(audio.frames==0||audio.wav.size()!=44ull+audio.frames*4ull||audio.rms<=0)
+        throw std::runtime_error("Neural score audio render mismatch");
+    std::cout<<"NEURAL_AUDIO_RENDER_PASS; frames="<<audio.frames<<" sample_rate="<<nexus::audioGenerationSampleRate
+        <<" wav_bytes="<<audio.wav.size()<<" peak="<<audio.peak<<" rms="<<audio.rms<<" render_s="<<seconds(audioStart)<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
