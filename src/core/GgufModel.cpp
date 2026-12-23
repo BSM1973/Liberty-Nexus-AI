@@ -16,7 +16,7 @@ class GgufModel final : public LocalModel {
     ComputeMode mode_;
     int maxTokens_;
     bool gpuLoaded_=false;
-    bool generation_=false,tone_=false,instrument_=false;
+    bool generation_=false,tone_=false,instrument_=false,mix_=false;
     std::shared_ptr<std::atomic_bool> cancelled_;
     std::function<void(std::string_view)> progress_;
     static bool isCancelled(void* data) noexcept {
@@ -25,7 +25,7 @@ class GgufModel final : public LocalModel {
     }
     void check() const { if(cancelled_ && cancelled_->load()) throw std::runtime_error("Génération annulée."); }
 public:
-    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens,bool generation=false,bool tone=false,bool instrument=false):mode_(mode),maxTokens_(std::clamp(maxTokens,1,generation?640:256)),generation_(generation),tone_(tone),instrument_(instrument),cancelled_(std::move(c)),progress_(std::move(p)){}
+    GgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens,bool generation=false,bool tone=false,bool instrument=false,bool mix=false):mode_(mode),maxTokens_(std::clamp(maxTokens,1,generation?640:256)),generation_(generation),tone_(tone),instrument_(instrument),mix_(mix),cancelled_(std::move(c)),progress_(std::move(p)){}
     ~GgufModel() override = default;
     void load(const std::filesystem::path& path) override {
         // A failed reload must not leave the previous model available or pin its cache slot.
@@ -77,9 +77,9 @@ public:
         if(!ctx) throw std::runtime_error("Création du contexte impossible.");
         using Sampler=std::unique_ptr<llama_sampler,decltype(&llama_sampler_free)>;
         Sampler sampler(nullptr,llama_sampler_free);
-        if(generation_||tone_||instrument_){
+        if(generation_||tone_||instrument_||mix_){
             sampler.reset(llama_sampler_chain_init(llama_sampler_chain_default_params()));
-            Sampler grammar(llama_sampler_init_grammar(vocab,(instrument_?instrumentGrammar():tone_?audioToneGrammar():generationGrammar()).data(),"root"),llama_sampler_free);
+            Sampler grammar(llama_sampler_init_grammar(vocab,(mix_?mixGrammar():instrument_?instrumentGrammar():tone_?audioToneGrammar():generationGrammar()).data(),"root"),llama_sampler_free);
             Sampler greedy(llama_sampler_init_greedy(),llama_sampler_free);
             if(!sampler||!grammar||!greedy)throw std::runtime_error("Grammaire musicale indisponible.");
             llama_sampler_chain_add(sampler.get(),grammar.release());
@@ -112,12 +112,16 @@ public:
         if(generation_)(void)parseGenerationPlan(output);
         if(tone_)(void)parseAudioToneDesign(output);
         if(instrument_)(void)parseInstrumentDesign(output);
+        if(mix_)(void)parseMixDesign(output);
         return output;
     }
 };
 }
 bool gpuOffloadAvailable(){ (void)runtime(); return llama_supports_gpu_offload(); }
 std::unique_ptr<LocalModel> makeGgufModel(std::shared_ptr<std::atomic_bool> c, std::function<void(std::string_view)> p, ComputeMode mode,int maxTokens){ return std::make_unique<GgufModel>(std::move(c),std::move(p),mode,maxTokens); }
+std::unique_ptr<LocalModel> makeGgufMixModel(std::shared_ptr<std::atomic_bool> c,ComputeMode mode){
+    return std::make_unique<GgufModel>(std::move(c),nullptr,mode,96,false,false,false,true);
+}
 std::unique_ptr<LocalModel> makeGgufInstrumentModel(std::shared_ptr<std::atomic_bool> c,ComputeMode mode){
     return std::make_unique<GgufModel>(std::move(c),nullptr,mode,96,false,false,true);
 }
@@ -128,3 +132,4 @@ std::unique_ptr<LocalModel> makeGgufGenerationModel(std::shared_ptr<std::atomic_
     return std::make_unique<GgufModel>(std::move(c),nullptr,mode,640,true);
 }
 }
+

@@ -98,17 +98,31 @@ void startWave(GeneratedAudio& out,unsigned frames){
     le(out.wav,1,2);le(out.wav,2,2);le(out.wav,sr,4);le(out.wav,sr*4,4);le(out.wav,4,2);le(out.wav,16,2);
     tag(out.wav,"data");le(out.wav,frames*4,4);
 }
+constexpr std::array<double,4> rmsTargetsDb{-24,-20,-16,-12};
+constexpr std::array<double,4> ceilingsDb{-6,-3,-2,-1};
+double dbGain(double db){return std::pow(10.0,db/20.0);}
+void validateMix(const MixDesign& design){
+    const auto valid=[](int v){return v>=0&&v<=3;};
+    if(!valid(design.target)||!valid(design.ceiling))reject();
+    for(auto p:design.tracks)if(!valid(p.gain)||!valid(p.balance)||!valid(p.eq)||!valid(p.compression))reject();
+}
 void finishWave(GeneratedAudio& out,const Level& l){out.peak=l.peak;out.rms=std::sqrt(l.energy/(out.frames*2.0));}
 constexpr std::array<std::string_view,7> stemNames{"01-Accords.wav","02-Basse.wav","03-Melodie.wav","04-Batterie.wav","05-Cordes.wav","06-Bois.wav","07-Cuivres.wav"};
 }
 void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c){verifyAudio(audio,c,false);}
 void verifyGeneratedMultitrack(const GeneratedMultitrack& bank,const std::atomic_bool* c){
     check(c);verifyGeneratedAudio(bank.mix,c);
-    if(!std::isfinite(bank.gain)||bank.gain<=0||bank.gain>1)reject();
+    if(!std::isfinite(bank.gain)||bank.gain<=0||bank.gain>(bank.mastering?4:1))reject();
+    if(bank.mastering){
+        validateMix(*bank.mastering);
+        if(bank.mix.peak>dbGain(ceilingsDb[bank.mastering->ceiling])+1.0/32768||
+           bank.mix.rms>dbGain(rmsTargetsDb[bank.mastering->target])+4.0/32768)reject();
+    }
     for(std::size_t k=0;k<7;++k){
         const auto& stem=bank.stems[k];
         if(stem.frames!=bank.mix.frames)reject();
         verifyAudio(stem,c,true);
+        if(bank.mastering&&stem.peak>dbGain(ceilingsDb[bank.mastering->ceiling])+1.0/32768)reject();
         if(bank.active[k]!=(stem.peak>0))reject();
     }
     const auto samples=static_cast<std::size_t>(bank.mix.frames)*2;
@@ -121,18 +135,20 @@ void verifyGeneratedMultitrack(const GeneratedMultitrack& bank,const std::atomic
 namespace {
 void finishMultitrack(GeneratedMultitrack& bank,const std::array<std::vector<float>,7>& lanes,unsigned frames,const std::atomic_bool* c){
     const auto samples=static_cast<std::size_t>(frames)*2;
-    double peak=0,mixPeak=0;
+    double peak=0,mixPeak=0,energy=0;
     for(std::size_t i=0;i<samples;++i){
         if((i&8191u)==0)check(c);
         double total=0;
         for(const auto& lane:lanes)if(!lane.empty()){
             const double v=lane[i];if(!std::isfinite(v))reject();total+=v;peak=std::max(peak,std::abs(v));
         }
-        mixPeak=std::max(mixPeak,std::abs(total));
+        mixPeak=std::max(mixPeak,std::abs(total));energy+=total*total;
     }
     if(mixPeak<.0001)reject();
     // Common gain and margin for the sum of seven rounding errors.
-    bank.gain=std::min(1.0,(headroom-8.0/32767)/std::max(peak,mixPeak));
+    const auto ceiling=bank.mastering?std::min(headroom,dbGain(ceilingsDb[bank.mastering->ceiling])):headroom;
+    const auto desired=bank.mastering?std::min(4.0,dbGain(rmsTargetsDb[bank.mastering->target])/std::sqrt(energy/samples)):1.0;
+    bank.gain=std::min(desired,(ceiling-8.0/32767)/std::max(peak,mixPeak));
     std::array<Level,7> levels{};Level master;
     startWave(bank.mix,frames);for(auto& stem:bank.stems)startWave(stem,frames);
     for(std::size_t i=0;i<samples;++i){
@@ -149,6 +165,88 @@ void finishMultitrack(GeneratedMultitrack& bank,const std::array<std::vector<flo
     for(std::size_t k=0;k<7;++k){finishWave(bank.stems[k],levels[k]);bank.active[k]=levels[k].peak>0;}
     verifyGeneratedMultitrack(bank,c);
 }
+}
+std::string_view mixGrammar() noexcept{
+    return R"GRAM(root ::= "MIX1\n" patch " " patch " " patch " " patch " " patch " " patch " " patch "\n" digit digit "\nEND"
+patch ::= digit digit digit digit
+digit ::= [0-3]
+)GRAM";
+}
+std::string serializeMixDesign(const MixDesign& design){
+    validateMix(design);std::string out="MIX1\n";
+    for(std::size_t k=0;k<7;++k){
+        if(k)out+=' ';
+        auto p=design.tracks[k];for(int v:{p.gain,p.balance,p.eq,p.compression})out+=static_cast<char>('0'+v);
+    }
+    out+='\n';out+=static_cast<char>('0'+design.target);out+=static_cast<char>('0'+design.ceiling);
+    return out+"\nEND";
+}
+MixDesign parseMixDesign(std::string_view output){
+    if(output.size()!=46||!output.starts_with("MIX1\n")||!output.ends_with("\nEND"))reject();
+    const auto digit=[&](std::size_t i){const auto v=output[i];if(v<'0'||v>'3')reject();return v-'0';};
+    MixDesign out;
+    for(std::size_t k=0;k<7;++k){
+        const auto i=5+5*k;out.tracks[k]={digit(i),digit(i+1),digit(i+2),digit(i+3)};
+        if(output[i+4]!=(k==6?'\n':' '))reject();
+    }
+    out.target=digit(40);out.ceiling=digit(41);
+    if(serializeMixDesign(out)!=output)reject();
+    return out;
+}
+std::string mixSummary(const MixDesign& design){
+    validateMix(design);
+    constexpr std::array<int,4> gains{-6,-3,0,3};
+    constexpr std::array<std::string_view,4> balances{"Gauche/Left","Original","Droite/Right","Mono"};
+    constexpr std::array<std::string_view,4> eqs{"Chaud/Warm","Neutre/Flat","Clair/Bright","Coupe bas/Low cut"};
+    constexpr std::array<std::string_view,4> dynamics{"Off","Doux/Soft","Moyen/Medium","Ferme/Firm"};
+    std::ostringstream s;s<<"Mix MIX1:";
+    for(std::size_t k=0;k<7;++k){
+        auto p=design.tracks[k];s<<"\n"<<stemNames[k]<<": "<<gains[p.gain]<<" dB, "<<balances[p.balance]<<", "<<eqs[p.eq]<<", "<<dynamics[p.compression];
+    }
+    s<<"\nCible RMS / Target RMS "<<rmsTargetsDb[design.target]<<" dBFS; plafond échantillon / sample ceiling "<<ceilingsDb[design.ceiling]<<" dBFS";
+    return s.str();
+}
+std::string mixPrompt(std::string_view request,const GeneratedMultitrack& source){
+    if(request.empty()||request.size()>1000)reject();
+    // Source is validated by the render and mastering entry points. Measurements
+    // are advisory only; all resulting controls are grammar- and range-checked.
+    std::ostringstream p;p.imbue(std::locale::classic());
+    p<<"Mix seven generated stereo tracks based on measured peak and RMS (linear full scale). Output MIX1, newline, seven four-digit patches separated by spaces in order chords,bass,lead,drums,strings,winds,brass. Digits 0-3: gain (-6,-3,0,+3 dB); balance (left,original,right,mono); EQ (warm,flat,bright,low cut); compression (off,soft,medium,firm). Next newline two digits: master RMS target (-24,-20,-16,-12 dBFS) and sample peak ceiling (-6,-3,-2,-1 dBFS). Finish newline END. The ceiling has priority over loudness. Preserve musical dynamics and avoid muddy overlap. No prose. Goal: "<<request;
+    p<<std::setprecision(4)<<"\nMeasured master: peak="<<source.mix.peak<<" rms="<<source.mix.rms;
+    for(std::size_t k=0;k<7;++k)p<<"\n"<<stemNames[k]<<" active="<<source.active[k]<<" peak="<<source.stems[k].peak<<" rms="<<source.stems[k].rms;
+    return p.str();
+}
+GeneratedMultitrack mixAndMasterMultitrack(GeneratedMultitrack source,const MixDesign& design,const std::atomic_bool* c){
+    check(c);validateMix(design);verifyGeneratedMultitrack(source,c);
+    const auto frames=source.mix.frames;source.mix={};
+    std::array<std::vector<float>,7> lanes;
+    constexpr std::array<double,4> gainDb{-6,-3,0,3};
+    constexpr std::array<double,4> threshold{1.0,.15,.10,.06};
+    constexpr std::array<double,4> ratio{1.0,1.5,2.0,3.0};
+    const double attack=1-std::exp(-1.0/(.005*sr)),release=1-std::exp(-1.0/(.080*sr));
+    for(std::size_t k=0;k<7;++k){
+        check(c);auto& raw=source.stems[k];if(!source.active[k]){raw={};continue;}
+        auto& lane=lanes[k];lane.resize(static_cast<std::size_t>(frames)*2);
+        const auto p=design.tracks[k];const double gain=dbGain(gainDb[p.gain]);
+        const double alpha=1-std::exp(-2*pi*(p.eq==3?90.0:700.0)/sr);
+        double lowL=0,lowR=0,envelope=0;
+        for(std::size_t i=0;i<lane.size();i+=2){
+            if((i&8191u)==0)check(c);
+            double l=pcmSample(raw,i)/32767.0,r=pcmSample(raw,i+1)/32767.0;
+            lowL+=alpha*(l-lowL);lowR+=alpha*(r-lowR);
+            const auto eq=[&](double v,double low){
+                switch(p.eq){case 0:return low*1.12+(v-low)*.75;case 2:return low*.85+(v-low)*1.25;case 3:return v-low;default:return v;}
+            };
+            l=eq(l,lowL)*gain;r=eq(r,lowR)*gain;
+            if(p.balance==0)r*=.55;else if(p.balance==2)l*=.55;else if(p.balance==3)l=r=(l+r)*.5;
+            const auto level=std::max(std::abs(l),std::abs(r));
+            envelope+=(level-envelope)*(level>envelope?attack:release);
+            const auto reduction=envelope>threshold[p.compression]?std::pow(envelope/threshold[p.compression],1/ratio[p.compression]-1):1.0;
+            lane[i]=static_cast<float>(l*reduction);lane[i+1]=static_cast<float>(r*reduction);
+        }
+        raw={};
+    }
+    GeneratedMultitrack result;result.mastering=design;finishMultitrack(result,lanes,frames,c);return result;
 }
 std::array<AudioSynthesisProfile,4> audioSynthesisProfiles(const GenerationPlan& plan){
     if(plan.protocolVersion!=9||!plan.style||!plan.arrangement||!plan.expression||!plan.orchestration||!plan.reasoning)reject();
@@ -523,9 +621,10 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,cons
         write("00-Mix.wav",bank.mix.wav);
         for(std::size_t k=0;k<7;++k)write(stemNames[k],bank.stems[k].wav);
         std::ostringstream manifest;manifest.imbue(std::locale::classic());
-        manifest<<"LIBERTY NEXUS AI v0.5.4\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
+        manifest<<"LIBERTY NEXUS AI v0.5.5\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
                 <<"\nshared_gain="<<std::setprecision(17)<<bank.gain<<"\n";
         for(std::size_t k=0;k<7;++k)manifest<<stemNames[k]<<" active="<<bank.active[k]<<"\n";
+        if(bank.mastering)manifest<<serializeMixDesign(*bank.mastering)<<"\nMaster RMS dBFS="<<20*std::log10(bank.mix.rms)<<"\nMaster sample peak dBFS="<<20*std::log10(bank.mix.peak)<<"\n";
         manifest<<"Somme exacte PCM des 7 stems = 00-Mix.wav / Exact PCM sum.\n";
         const auto description=manifest.str();
         write("manifest.txt",std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(description.data()),description.size()));
@@ -538,3 +637,4 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,cons
     }
 }
 }
+

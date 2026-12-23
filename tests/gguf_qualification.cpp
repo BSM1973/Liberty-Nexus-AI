@@ -429,6 +429,18 @@ int main(int argc,char** argv){
     if(bank.mix.frames!=instrumentAudio.frames)throw std::runtime_error("Neural stems duration mismatch");
     std::cout<<"NEURAL_MULTITRACK_STEMS_PASS; stems=7 active="<<std::count(bank.active.begin(),bank.active.end(),true)
         <<" frames="<<bank.mix.frames<<" shared_gain="<<bank.gain<<" peak="<<bank.mix.peak<<" elapsed_s="<<seconds(stemStart)<<"\n";
+    const auto mixStart=Clock::now();
+    auto mixer=nexus::makeGgufMixModel(cancel,compute);
+    mixer->load(std::filesystem::u8path(argv[1]));
+    const auto mixOutput=mixer->infer(nexus::mixPrompt("Balanced clear musical mix, controlled peaks and natural dynamics.",bank),"composer");
+    const auto mixing=nexus::parseMixDesign(mixOutput);
+    if(nexus::serializeMixDesign(mixing)!=mixOutput)throw std::runtime_error("MIX1 roundtrip failed");
+    const auto oldFrames=bank.mix.frames;
+    auto mastered=nexus::mixAndMasterMultitrack(std::move(bank),mixing,cancel.get());
+    nexus::verifyGeneratedMultitrack(mastered,cancel.get());
+    if(mastered.mix.frames!=oldFrames||!mastered.mastering)throw std::runtime_error("Mix/master gate failed");
+    std::cout<<"NEURAL_MIX_MASTER_PASS; tracks=7 frames="<<mastered.mix.frames<<" rms="<<mastered.mix.rms
+        <<" sample_peak="<<mastered.mix.peak<<" gain="<<mastered.gain<<" elapsed_s="<<seconds(mixStart)<<"\n"<<mixOutput<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
@@ -444,3 +456,4 @@ int main(int argc,char** argv){
  std::cout<<"BENCHMARK_STAGE_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }
+

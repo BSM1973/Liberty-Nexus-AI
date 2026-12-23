@@ -250,9 +250,17 @@ void NexusEditor::run(bool generate,bool audio){
                     const auto instrumentOutput=instrument->infer(nexus::instrumentPrompt(soundGoal,plan,design),id);
                     const auto instruments=nexus::parseInstrumentDesign(instrumentOutput);
                     auto rendered=nexus::renderMultitrackAudio(finalized,design,instruments,cancelled.get());
+                    auto mixer=nexus::makeGgufMixModel(cancelled);
+                    mixer->load(path);
+                    const auto mixOutput=mixer->infer(nexus::mixPrompt(soundGoal,rendered),id);
+                    const auto mixing=nexus::parseMixDesign(mixOutput);
+                    rendered=nexus::mixAndMasterMultitrack(std::move(rendered),mixing,cancelled.get());
                     audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.mix.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
                         " s\nComposition, timbres et instruments neuronaux, synthèse locale / Neural composition, tones and instruments, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput+"\n\n"+nexus::instrumentSummary(instruments)+"\n"+instrumentOutput;
-                    audioSummary+="\n\n7 stems alignés / aligned stems — gain commun / shared gain";
+                    audioSummary+="\n\n7 stems mixés et alignés / mixed aligned stems — gain commun / shared gain";
+                    audioSummary+="\n"+nexus::mixSummary(mixing)+"\n"+mixOutput+
+                        "\nPeak: "+std::to_string(20*std::log10(rendered.mix.peak))+" dBFS; RMS: "+
+                        std::to_string(20*std::log10(rendered.mix.rms))+" dBFS";
                     stems=std::make_shared<const nexus::GeneratedMultitrack>(std::move(rendered));
                     wav=std::shared_ptr<const std::vector<std::uint8_t>>(stems,&stems->mix.wav);
                 }
@@ -289,3 +297,4 @@ void NexusEditor::resized(){
     row=r.removeFromTop(34);midiImport_.setBounds(row.removeFromLeft(136).reduced(3));midiClear_.setBounds(row.removeFromLeft(120).reduced(3));midiDetails_.setBounds(row.reduced(3));
     state_.setBounds(r.removeFromBottom(28));auto controls=r.removeFromBottom(38);int controlWidth=controls.getWidth()/7;execute_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));generate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));midiExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioGenerate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));stemsExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));cancel_.setBounds(controls.reduced(3));instruction_.setBounds(r.removeFromTop(r.getHeight()/3).reduced(3));output_.setBounds(r.reduced(3));
 }
+

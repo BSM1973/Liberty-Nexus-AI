@@ -41,14 +41,25 @@ std::string instrumentSummary(const InstrumentDesign&);
 // retaining the original tempo and duration. No score mutation.
 GeneratedAudio renderInstrumentAudio(const FinalizedGeneration&,const AudioToneDesign&,const InstrumentDesign&,
                                      const std::atomic_bool* cancelled=nullptr,int soloLane=0);
+// MIX1: bounded choices for each lane and a shared RMS/peak mastering profile.
+struct MixPatch {int gain=2,balance=1,eq=1,compression=0;};
+struct MixDesign {std::array<MixPatch,7> tracks{};int target=1,ceiling=3;};
+std::string_view mixGrammar() noexcept;
+MixDesign parseMixDesign(std::string_view);
+std::string serializeMixDesign(const MixDesign&);
+std::string mixSummary(const MixDesign&);
 struct GeneratedMultitrack {
     GeneratedAudio mix;
     std::array<GeneratedAudio,7> stems;
     std::array<bool,7> active{};
     double gain=1;
+    std::optional<MixDesign> mastering;
 };
 GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration&,const AudioToneDesign&,
                                           const InstrumentDesign&,const std::atomic_bool* cancelled=nullptr);
+std::string mixPrompt(std::string_view request,const GeneratedMultitrack&);
+GeneratedMultitrack mixAndMasterMultitrack(GeneratedMultitrack source,const MixDesign&,
+                                          const std::atomic_bool* cancelled=nullptr);
 void verifyGeneratedMultitrack(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 // Create a fresh numbered subdirectory; never overwrite existing files.
 // On failure/cancellation, remove only the files and directory created by this call.
@@ -57,3 +68,4 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack&,const std
 // Strict PCM16 stereo RIFF inspection, including non-silence and headroom.
 void verifyGeneratedAudio(const GeneratedAudio&,const std::atomic_bool* cancelled=nullptr);
 }
+
