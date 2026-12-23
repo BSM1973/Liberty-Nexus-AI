@@ -423,6 +423,12 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_INSTRUMENT_GENERATION_PASS; instruments=7 frames="<<instrumentAudio.frames
         <<" rms="<<instrumentAudio.rms<<" peak="<<instrumentAudio.peak<<" elapsed_s="<<seconds(instrumentStart)
         <<"\n"<<instrumentOutput<<"\n";
+    const auto stemStart=Clock::now();
+    auto bank=nexus::renderMultitrackAudio(finalized,design,instruments,cancel.get());
+    nexus::verifyGeneratedMultitrack(bank,cancel.get());
+    if(bank.mix.frames!=instrumentAudio.frames)throw std::runtime_error("Neural stems duration mismatch");
+    std::cout<<"NEURAL_MULTITRACK_STEMS_PASS; stems=7 active="<<std::count(bank.active.begin(),bank.active.end(),true)
+        <<" frames="<<bank.mix.frames<<" shared_gain="<<bank.gain<<" peak="<<bank.mix.peak<<" elapsed_s="<<seconds(stemStart)<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

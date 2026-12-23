@@ -1,6 +1,7 @@
 #pragma once
 #include "nexus/MusicalGeneration.h"
 #include <atomic>
+#include <filesystem>
 namespace nexus {
 inline constexpr unsigned audioGenerationSampleRate=48000;
 inline constexpr unsigned audioGenerationMaxFrames=64*audioGenerationSampleRate;
@@ -40,6 +41,19 @@ std::string instrumentSummary(const InstrumentDesign&);
 // retaining the original tempo and duration. No score mutation.
 GeneratedAudio renderInstrumentAudio(const FinalizedGeneration&,const AudioToneDesign&,const InstrumentDesign&,
                                      const std::atomic_bool* cancelled=nullptr,int soloLane=0);
+struct GeneratedMultitrack {
+    GeneratedAudio mix;
+    std::array<GeneratedAudio,7> stems;
+    std::array<bool,7> active{};
+    double gain=1;
+};
+GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration&,const AudioToneDesign&,
+                                          const InstrumentDesign&,const std::atomic_bool* cancelled=nullptr);
+void verifyGeneratedMultitrack(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
+// Create a fresh numbered subdirectory; never overwrite existing files.
+// On failure/cancellation, remove only the files and directory created by this call.
+std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack&,const std::filesystem::path& parent,
+                                           const std::atomic_bool* cancelled=nullptr);
 // Strict PCM16 stereo RIFF inspection, including non-silence and headroom.
 void verifyGeneratedAudio(const GeneratedAudio&,const std::atomic_bool* cancelled=nullptr);
 }

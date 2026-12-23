@@ -5,6 +5,9 @@
 #include <stdexcept>
 #include <tuple>
 #include <sstream>
+#include <fstream>
+#include <iomanip>
+#include <locale>
 namespace nexus {
 namespace {
 constexpr unsigned sr=audioGenerationSampleRate;
@@ -68,7 +71,8 @@ struct Control {unsigned frame;int number,value;};
 struct Level {double peak=0,energy=0;};
 void collect(Level& l,int sample){const double v=sample/32768.0;l.peak=std::max(l.peak,std::abs(v));l.energy+=v*v;}
 }
-void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c){
+namespace {
+void verifyAudio(const GeneratedAudio& audio,const std::atomic_bool* c,bool allowSilent){
     check(c);const std::span<const std::uint8_t> b(audio.wav);
     if(audio.frames==0||audio.frames>audioGenerationMaxFrames||b.size()!=44ull+audio.frames*4ull)reject();
     tagAt(b,0,"RIFF");tagAt(b,8,"WAVEfmt ");tagAt(b,36,"data");
@@ -81,8 +85,70 @@ void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c)
         const auto v=read(b,i,2);collect(l,v>=32768?static_cast<int>(v)-65536:static_cast<int>(v));
     }
     const auto rms=std::sqrt(l.energy/(audio.frames*2.0));
-    if(!std::isfinite(audio.peak)||!std::isfinite(audio.rms)||l.peak<0.0001||l.peak>headroom+1.0/32768||
+    if(!std::isfinite(audio.peak)||!std::isfinite(audio.rms)||(!allowSilent&&l.peak<0.0001)||l.peak>headroom+1.0/32768||
        std::abs(l.peak-audio.peak)>1e-10||std::abs(rms-audio.rms)>1e-10)reject();
+}
+int pcmSample(const GeneratedAudio& a,std::size_t sample){
+    const auto offset=44+sample*2;const unsigned v=a.wav[offset]|(static_cast<unsigned>(a.wav[offset+1])<<8);
+    return v>=32768?static_cast<int>(v)-65536:static_cast<int>(v);
+}
+void startWave(GeneratedAudio& out,unsigned frames){
+    out.frames=frames;out.wav.reserve(44ull+frames*4ull);
+    tag(out.wav,"RIFF");le(out.wav,36+frames*4,4);tag(out.wav,"WAVEfmt ");le(out.wav,16,4);
+    le(out.wav,1,2);le(out.wav,2,2);le(out.wav,sr,4);le(out.wav,sr*4,4);le(out.wav,4,2);le(out.wav,16,2);
+    tag(out.wav,"data");le(out.wav,frames*4,4);
+}
+void finishWave(GeneratedAudio& out,const Level& l){out.peak=l.peak;out.rms=std::sqrt(l.energy/(out.frames*2.0));}
+constexpr std::array<std::string_view,7> stemNames{"01-Accords.wav","02-Basse.wav","03-Melodie.wav","04-Batterie.wav","05-Cordes.wav","06-Bois.wav","07-Cuivres.wav"};
+}
+void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c){verifyAudio(audio,c,false);}
+void verifyGeneratedMultitrack(const GeneratedMultitrack& bank,const std::atomic_bool* c){
+    check(c);verifyGeneratedAudio(bank.mix,c);
+    if(!std::isfinite(bank.gain)||bank.gain<=0||bank.gain>1)reject();
+    for(std::size_t k=0;k<7;++k){
+        const auto& stem=bank.stems[k];
+        if(stem.frames!=bank.mix.frames)reject();
+        verifyAudio(stem,c,true);
+        if(bank.active[k]!=(stem.peak>0))reject();
+    }
+    const auto samples=static_cast<std::size_t>(bank.mix.frames)*2;
+    for(std::size_t i=0;i<samples;++i){
+        if((i&8191u)==0)check(c);
+        int sum=0;for(const auto& stem:bank.stems)sum+=pcmSample(stem,i);
+        if(sum!=pcmSample(bank.mix,i))reject();
+    }
+}
+namespace {
+void finishMultitrack(GeneratedMultitrack& bank,const std::array<std::vector<float>,7>& lanes,unsigned frames,const std::atomic_bool* c){
+    const auto samples=static_cast<std::size_t>(frames)*2;
+    double peak=0,mixPeak=0;
+    for(std::size_t i=0;i<samples;++i){
+        if((i&8191u)==0)check(c);
+        double total=0;
+        for(const auto& lane:lanes)if(!lane.empty()){
+            const double v=lane[i];if(!std::isfinite(v))reject();total+=v;peak=std::max(peak,std::abs(v));
+        }
+        mixPeak=std::max(mixPeak,std::abs(total));
+    }
+    if(mixPeak<.0001)reject();
+    // Common gain and margin for the sum of seven rounding errors.
+    bank.gain=std::min(1.0,(headroom-8.0/32767)/std::max(peak,mixPeak));
+    std::array<Level,7> levels{};Level master;
+    startWave(bank.mix,frames);for(auto& stem:bank.stems)startWave(stem,frames);
+    for(std::size_t i=0;i<samples;++i){
+        if((i&8191u)==0)check(c);
+        int sum=0;
+        for(std::size_t k=0;k<7;++k){
+            const int v=lanes[k].empty()?0:static_cast<int>(std::lround(lanes[k][i]*bank.gain*32767));
+            sum+=v;collect(levels[k],v);le(bank.stems[k].wav,static_cast<std::uint16_t>(v),2);
+        }
+        if(sum<-32768||sum>32767)reject();
+        collect(master,sum);le(bank.mix.wav,static_cast<std::uint16_t>(sum),2);
+    }
+    finishWave(bank.mix,master);
+    for(std::size_t k=0;k<7;++k){finishWave(bank.stems[k],levels[k]);bank.active[k]=levels[k].peak>0;}
+    verifyGeneratedMultitrack(bank,c);
+}
 }
 std::array<AudioSynthesisProfile,4> audioSynthesisProfiles(const GenerationPlan& plan){
     if(plan.protocolVersion!=9||!plan.style||!plan.arrangement||!plan.expression||!plan.orchestration||!plan.reasoning)reject();
@@ -228,11 +294,11 @@ std::string instrumentSummary(const InstrumentDesign& design){
 }
 namespace {
 GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c,AudioSynthesisMode mode,const AudioToneDesign* design,
-                      const InstrumentDesign* instruments=nullptr,int soloLane=0){
+                      const InstrumentDesign* instruments=nullptr,int soloLane=0,GeneratedMultitrack* bank=nullptr){
     check(c);
     if(design)validateTone(*design);
     if(instruments)validateInstruments(*instruments);
-    if(soloLane<0||soloLane>7||(soloLane&&!instruments))reject();
+    if(soloLane<0||soloLane>7||(soloLane&&!instruments)||(bank&&(soloLane||!instruments)))reject();
     if(score.plan.protocolVersion!=9)reject();
     verifyFinalGenerationMidi(score.music,score.midi);
     const bool advanced=mode==AudioSynthesisMode::advanced;
@@ -249,7 +315,13 @@ GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c
     std::array<std::vector<Control>,7> controls;
     for(auto e:m.controls)controls[e.track-1].push_back({frameAt(e.tick,m.bpm),e.number,e.value});
     for(auto& a:controls)std::sort(a.begin(),a.end(),[](auto x,auto y){return std::tie(x.frame,x.number)<std::tie(y.frame,y.number);});
-    std::vector<float> mix(static_cast<std::size_t>(frames)*2,0.f);
+    const auto sampleCount=static_cast<std::size_t>(frames)*2;
+    std::vector<float> mix;
+    std::array<std::vector<float>,7> lanes;
+    if(bank){
+        // Only active lanes consume float memory; empty lanes become aligned silence.
+        for(const auto& n:m.notes)if(lanes[n.track-1].empty()){check(c);lanes[n.track-1].resize(sampleCount);}
+    }else mix.resize(sampleCount);
     constexpr std::array<double,7> pans{-.34,0,.12,0,-.52,.46,.25};
     constexpr std::array<double,7> gains{.12,.23,.17,.23,.09,.10,.10};
     std::uint64_t work=0;
@@ -385,9 +457,11 @@ GeneratedAudio render(const FinalizedGeneration& score,const std::atomic_bool* c
                 sample=toneState;
             }
             const auto v=sample*gain*envelope;
-            mix[2ull*frame]+=static_cast<float>(v*left);mix[2ull*frame+1]+=static_cast<float>(v*right);
+            auto& destination=bank?lanes[track]:mix;
+            destination[2ull*frame]+=static_cast<float>(v*left);destination[2ull*frame+1]+=static_cast<float>(v*right);
         }
     }
+    if(bank){finishMultitrack(*bank,lanes,frames,c);return {};}
     // Scan and attenuate only when necessary; no hard clipping.
     double peak=0;
     for(std::size_t i=0;i<mix.size();++i){if((i&8191u)==0)check(c);if(!std::isfinite(mix[i]))reject();peak=std::max(peak,std::abs(static_cast<double>(mix[i])));}
@@ -416,5 +490,51 @@ GeneratedAudio renderDesignedAudio(const FinalizedGeneration& score,const AudioT
 GeneratedAudio renderInstrumentAudio(const FinalizedGeneration& score,const AudioToneDesign& tone,const InstrumentDesign& instruments,
                                      const std::atomic_bool* c,int soloLane){
     return render(score,c,AudioSynthesisMode::advanced,&tone,&instruments,soloLane);
+}
+GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration& score,const AudioToneDesign& tone,const InstrumentDesign& instruments,const std::atomic_bool* c){
+    GeneratedMultitrack out;
+    (void)render(score,c,AudioSynthesisMode::advanced,&tone,&instruments,0,&out);
+    return out;
+}
+std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,const std::filesystem::path& parent,const std::atomic_bool* c){
+    verifyGeneratedMultitrack(bank,c);
+    if(!std::filesystem::is_directory(parent))reject();
+    std::filesystem::path folder;
+    for(unsigned n=1;n<=9999;++n){
+        check(c);const auto candidate=parent/("Nexus-Stems-"+std::to_string(n));
+        std::error_code ec;
+        if(std::filesystem::create_directory(candidate,ec)){folder=candidate;break;}
+        if(ec&&ec!=std::errc::file_exists)throw std::filesystem::filesystem_error("Création dossier stems",candidate,ec);
+    }
+    if(folder.empty())throw std::runtime_error("Dossier d’export indisponible.");
+    std::vector<std::filesystem::path> created;
+    try{
+        auto write=[&](std::string_view name,std::span<const std::uint8_t> bytes){
+            check(c);const auto path=folder/std::string(name);created.push_back(path);
+            std::ofstream file(path,std::ios::binary|std::ios::trunc);
+            for(std::size_t offset=0;offset<bytes.size();){
+                check(c);const auto chunk=std::min<std::size_t>(65536,bytes.size()-offset);
+                file.write(reinterpret_cast<const char*>(bytes.data()+offset),static_cast<std::streamsize>(chunk));
+                if(!file)throw std::runtime_error("Écriture audio impossible.");
+                offset+=chunk;
+            }
+            file.close();if(!file)throw std::runtime_error("Fermeture de fichier impossible.");
+        };
+        write("00-Mix.wav",bank.mix.wav);
+        for(std::size_t k=0;k<7;++k)write(stemNames[k],bank.stems[k].wav);
+        std::ostringstream manifest;manifest.imbue(std::locale::classic());
+        manifest<<"LIBERTY NEXUS AI v0.5.4\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
+                <<"\nshared_gain="<<std::setprecision(17)<<bank.gain<<"\n";
+        for(std::size_t k=0;k<7;++k)manifest<<stemNames[k]<<" active="<<bank.active[k]<<"\n";
+        manifest<<"Somme exacte PCM des 7 stems = 00-Mix.wav / Exact PCM sum.\n";
+        const auto description=manifest.str();
+        write("manifest.txt",std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(description.data()),description.size()));
+        check(c);return folder;
+    }catch(...){
+        std::error_code ec;
+        for(const auto& path:created)std::filesystem::remove(path,ec);
+        std::filesystem::remove(folder,ec);
+        throw;
+    }
 }
 }

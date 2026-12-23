@@ -76,17 +76,17 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
 juce::File settings(){return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("NexusAI").getChildFile("models.xml");}
 }
 NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
-    for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
+    for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL INSTRUMENT GENERATION / v0.5.3",juce::dontSendNotification);
+    subtitle_.setText("NEURAL MULTITRACK & STEMS / v0.5.4",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
     int i=2;for(auto a:nexus::AgentRegistry::all())agents_.addItem(str(a.displayName),i++);
     agents_.setSelectedId(1);
     instruction_.setMultiLine(true);output_.setMultiLine(true);output_.setReadOnly(true);
-    for(auto* b:{&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_})b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff193b55));
+    for(auto* b:{&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_})b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff193b55));
     language_.onChange=[this]{translate();refresh();};
     agents_.onChange=[this]{refresh();};models_.onChange=[this]{refresh();};
     import_.onClick=[this]{
@@ -117,6 +117,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     midiExport_.onClick=[this]{exportMidi();};
     audioGenerate_.onClick=[this]{run(true,true);};
     audioExport_.onClick=[this]{exportAudio();};
+    stemsExport_.onClick=[this]{exportStems();};
     cancel_.onClick=[this]{if(cancelled_)cancelled_->store(true);state_.setText("Annulation / Cancelling…",juce::dontSendNotification);};
     restore();translate();refresh();
     setResizable(true,true);setResizeLimits(720,540,2000,1300);setSize(1100,710);
@@ -128,6 +129,7 @@ void NexusEditor::translate(){
     midiImport_.setButtonText(fr?"Analyser MIDI":"Analyze MIDI");midiClear_.setButtonText(fr?"Effacer MIDI":"Clear MIDI");
     generate_.setButtonText(fr?"Générer MIDI":"Generate MIDI");midiExport_.setButtonText(fr?"Exporter MIDI":"Export MIDI");
     audioGenerate_.setButtonText(fr?"Générer WAV":"Generate WAV");audioExport_.setButtonText(fr?"Exporter WAV":"Export WAV");
+    stemsExport_.setButtonText(fr?"Stems":"Export stems");stemsExport_.setTooltip(fr?"Exporter les 7 stems et le mix dans un nouveau dossier":"Export seven stems and mix to a new folder");
     audioGenerate_.setTooltip(fr?"Composition et sound design neuronaux, synthèse locale":"Neural composition and sound design, local synthesis");
     instruction_.setTextToShowWhenEmpty(fr?"Décris ton objectif musical…":"Describe your musical goal…",juce::Colour(0xff8ba3bb));
 }
@@ -140,7 +142,7 @@ void NexusEditor::refresh(){
     details_.setText(a?pathText(a->path.filename())+" / "+juce::String(static_cast<double>(a->bytes)/1048576.0,1)+" MiB":(fr?"Aucun modèle attribué":"No model assigned"),juce::dontSendNotification);
     midiDetails_.setText(musicalContext_?midiName_+" / "+juce::String(static_cast<int>(musicalContext_->rhythm.notes))+(fr?" notes analysées":" notes analyzed"):(fr?"Aucun contexte MIDI":"No MIDI context"),juce::dontSendNotification);
     midiImport_.setEnabled(!busy_);midiClear_.setEnabled(!busy_&&musicalContext_.has_value());
-    import_.setEnabled(!busy_);assign_.setEnabled(!busy_&&!entries_.empty());remove_.setEnabled(!busy_&&!entries_.empty());execute_.setEnabled(!busy_&&a.has_value());cancel_.setEnabled(busy_);generate_.setEnabled(!busy_&&a.has_value());midiExport_.setEnabled(!busy_&&generatedMidi_!=nullptr);audioGenerate_.setEnabled(!busy_&&a.has_value());audioExport_.setEnabled(!busy_&&generatedAudio_!=nullptr);
+    import_.setEnabled(!busy_);assign_.setEnabled(!busy_&&!entries_.empty());remove_.setEnabled(!busy_&&!entries_.empty());execute_.setEnabled(!busy_&&a.has_value());cancel_.setEnabled(busy_);generate_.setEnabled(!busy_&&a.has_value());midiExport_.setEnabled(!busy_&&generatedMidi_!=nullptr);audioGenerate_.setEnabled(!busy_&&a.has_value());audioExport_.setEnabled(!busy_&&generatedAudio_!=nullptr);stemsExport_.setEnabled(!busy_&&generatedStems_!=nullptr);
 }
 void NexusEditor::persist(){
     juce::XmlElement root("NexusModels");
@@ -187,11 +189,36 @@ void NexusEditor::exportAudio(){
         safe->state_.setText(ok?"WAV exporté / WAV exported":"Échec export WAV / WAV export failed",juce::dontSendNotification);
     });
 }
+void NexusEditor::exportStems(){
+    if(busy_||!generatedStems_)return;
+    auto data=generatedStems_;
+    const bool fr=language_.getSelectedId()==1;
+    chooser_=std::make_unique<juce::FileChooser>(fr?"Choisir le dossier parent des stems":"Choose stems parent folder",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,
+        [safe=juce::Component::SafePointer<NexusEditor>(this),data](const juce::FileChooser& fc){
+        if(!safe||safe->busy_||safe->generatedStems_!=data||!fc.getResult().isDirectory())return;
+        if(safe->worker_.joinable())safe->worker_.join();
+        auto parent=pathOf(fc.getResult());
+        safe->cancelled_=std::make_shared<std::atomic_bool>(false);
+        safe->busy_=true;safe->refresh();safe->state_.setText("Export des stems… / Exporting stems…",juce::dontSendNotification);
+        safe->worker_=std::thread([safe,data,parent,cancelled=safe->cancelled_]{
+            std::string message;
+            try{
+                const auto folder=nexus::exportMultitrackAudio(*data,parent,cancelled.get());
+                message="Stems exportés / Stems exported: "+pathText(folder).toStdString();
+            }catch(const std::exception& e){message=e.what();}catch(...){message="Erreur export stems / Stem export failed";}
+            juce::MessageManager::callAsync([safe,message]{
+                if(safe){safe->busy_=false;safe->state_.setText(str(message),juce::dontSendNotification);safe->refresh();}
+            });
+        });
+    });
+}
 void NexusEditor::run(bool generate,bool audio){
     if(busy_)return;
     auto id=agentId(agents_.getSelectedId());auto m=manager_.assigned(id);auto prompt=instruction_.getText().toStdString();if(!m||prompt.empty())return;
 #ifdef NEXUS_HAS_LLAMA
-    generatedMidi_.reset();generatedAudio_.reset();refresh();
+    generatedMidi_.reset();generatedAudio_.reset();generatedStems_.reset();refresh();
     const auto soundGoal=prompt;
     try{prompt=generate?nexus::generationPrompt(prompt,id,musicalContext_):nexus::musicalPrompt(prompt,id,musicalContext_);}catch(const std::exception& e){state_.setText(str(e.what()),juce::dontSendNotification);return;}
     if(worker_.joinable())worker_.join();
@@ -201,6 +228,7 @@ void NexusEditor::run(bool generate,bool audio){
     worker_=std::thread([safe,path=m->path,id,prompt,soundGoal,generate,audio,cancelled=cancelled_]{
         std::string result;bool ok=false;
         std::shared_ptr<const std::vector<std::uint8_t>> midi,wav;
+        std::shared_ptr<const nexus::GeneratedMultitrack> stems;
         try{
             auto lease=nexus::sharedScheduler().acquire(0,cancelled);
             auto model=generate?nexus::makeGgufGenerationModel(cancelled):nexus::makeGgufModel(cancelled,[safe](std::string_view partial){
@@ -221,10 +249,12 @@ void NexusEditor::run(bool generate,bool audio){
                     instrument->load(path);
                     const auto instrumentOutput=instrument->infer(nexus::instrumentPrompt(soundGoal,plan,design),id);
                     const auto instruments=nexus::parseInstrumentDesign(instrumentOutput);
-                    auto rendered=nexus::renderInstrumentAudio(finalized,design,instruments,cancelled.get());
-                    audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
+                    auto rendered=nexus::renderMultitrackAudio(finalized,design,instruments,cancelled.get());
+                    audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.mix.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
                         " s\nComposition, timbres et instruments neuronaux, synthèse locale / Neural composition, tones and instruments, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput+"\n\n"+nexus::instrumentSummary(instruments)+"\n"+instrumentOutput;
-                    wav=std::make_shared<const std::vector<std::uint8_t>>(std::move(rendered.wav));
+                    audioSummary+="\n\n7 stems alignés / aligned stems — gain commun / shared gain";
+                    stems=std::make_shared<const nexus::GeneratedMultitrack>(std::move(rendered));
+                    wav=std::shared_ptr<const std::vector<std::uint8_t>>(stems,&stems->mix.wav);
                 }
                 midi=std::make_shared<const std::vector<std::uint8_t>>(std::move(finalized.midi));
                 result=std::to_string(music.endTick/(4*music.ppq))+" mesures / bars - "+std::to_string(plan.bpm)+" BPM - "+std::to_string(music.notes.size())+
@@ -232,10 +262,10 @@ void NexusEditor::run(bool generate,bool audio){
             }
             ok=true;
         }catch(const std::exception& e){result=e.what();}catch(...){result="Erreur inconnue du moteur neuronal.";}
-        juce::MessageManager::callAsync([safe,result,ok,cancelled,midi,wav,generate,audio]{
+        juce::MessageManager::callAsync([safe,result,ok,cancelled,midi,wav,stems,generate,audio]{
             if(safe){
                 const bool valid=ok&&!cancelled->load();
-                safe->generatedMidi_=valid?midi:nullptr;safe->generatedAudio_=valid?wav:nullptr;
+                safe->generatedMidi_=valid?midi:nullptr;safe->generatedAudio_=valid?wav:nullptr;safe->generatedStems_=valid?stems:nullptr;
                 safe->output_.setText(str(result));safe->busy_=false;
                 safe->state_.setText(cancelled->load()?"Annulé / Cancelled":(valid?(audio?"WAV et MIDI prêts / WAV and MIDI ready":generate?"MIDI prêt / MIDI ready":"Terminé / Finished"):"Erreur / Error"),juce::dontSendNotification);
                 safe->refresh();
@@ -257,5 +287,5 @@ void NexusEditor::resized(){
     auto row=r.removeFromTop(34);agents_.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(3));models_.setBounds(row.reduced(3));
     row=r.removeFromTop(38);int w=row.getWidth()/3;import_.setBounds(row.removeFromLeft(w).reduced(3));assign_.setBounds(row.removeFromLeft(w).reduced(3));remove_.setBounds(row.reduced(3));details_.setBounds(r.removeFromTop(28));
     row=r.removeFromTop(34);midiImport_.setBounds(row.removeFromLeft(136).reduced(3));midiClear_.setBounds(row.removeFromLeft(120).reduced(3));midiDetails_.setBounds(row.reduced(3));
-    state_.setBounds(r.removeFromBottom(28));auto controls=r.removeFromBottom(38);int controlWidth=controls.getWidth()/6;execute_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));generate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));midiExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioGenerate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));cancel_.setBounds(controls.reduced(3));instruction_.setBounds(r.removeFromTop(r.getHeight()/3).reduced(3));output_.setBounds(r.reduced(3));
+    state_.setBounds(r.removeFromBottom(28));auto controls=r.removeFromBottom(38);int controlWidth=controls.getWidth()/7;execute_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));generate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));midiExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioGenerate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));stemsExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));cancel_.setBounds(controls.reduced(3));instruction_.setBounds(r.removeFromTop(r.getHeight()/3).reduced(3));output_.setBounds(r.reduced(3));
 }
