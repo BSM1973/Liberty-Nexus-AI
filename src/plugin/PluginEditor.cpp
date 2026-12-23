@@ -254,11 +254,15 @@ void NexusEditor::run(bool generate,bool audio){
                     mixer->load(path);
                     const auto mixOutput=mixer->infer(nexus::mixPrompt(soundGoal,rendered),id);
                     const auto mixing=nexus::parseMixDesign(mixOutput);
-                    rendered=nexus::mixAndMasterMultitrack(std::move(rendered),mixing,cancelled.get());
+                    auto spatialModel=nexus::makeGgufSpatialModel(cancelled);
+                    spatialModel->load(path);
+                    const auto spatialOutput=spatialModel->infer(nexus::spatialPrompt(soundGoal,plan.bpm,mixing,rendered),id);
+                    const auto spatial=nexus::parseSpatialDesign(spatialOutput);
+                    rendered=nexus::mixAndMasterSpatialMultitrack(std::move(rendered),mixing,spatial,plan.bpm,cancelled.get());
                     audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.mix.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
                         " s\nComposition, timbres et instruments neuronaux, synthèse locale / Neural composition, tones and instruments, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput+"\n\n"+nexus::instrumentSummary(instruments)+"\n"+instrumentOutput;
                     audioSummary+="\n\n7 stems mixés et alignés / mixed aligned stems — gain commun / shared gain";
-                    audioSummary+="\n"+nexus::mixSummary(mixing)+"\n"+mixOutput+
+                    audioSummary+="\n"+nexus::mixSummary(mixing)+"\n"+mixOutput+"\n"+nexus::spatialSummary(spatial)+"\n"+spatialOutput+
                         "\nPeak: "+std::to_string(20*std::log10(rendered.mix.peak))+" dBFS; RMS: "+
                         std::to_string(20*std::log10(rendered.mix.rms))+" dBFS";
                     stems=std::make_shared<const nexus::GeneratedMultitrack>(std::move(rendered));

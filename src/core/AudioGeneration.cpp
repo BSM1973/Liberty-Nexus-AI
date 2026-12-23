@@ -106,6 +106,11 @@ void validateMix(const MixDesign& design){
     if(!valid(design.target)||!valid(design.ceiling))reject();
     for(auto p:design.tracks)if(!valid(p.gain)||!valid(p.balance)||!valid(p.eq)||!valid(p.compression))reject();
 }
+void validateSpatial(const SpatialDesign& design,int bpm){
+    const auto valid=[](int v){return v>=0&&v<=3;};
+    if(bpm<60||bpm>160||!valid(design.room)||!valid(design.division))reject();
+    for(auto p:design.tracks)if(!valid(p.reverb)||!valid(p.delay)||!valid(p.width)||!valid(p.depth))reject();
+}
 void finishWave(GeneratedAudio& out,const Level& l){out.peak=l.peak;out.rms=std::sqrt(l.energy/(out.frames*2.0));}
 constexpr std::array<std::string_view,7> stemNames{"01-Accords.wav","02-Basse.wav","03-Melodie.wav","04-Batterie.wav","05-Cordes.wav","06-Bois.wav","07-Cuivres.wav"};
 }
@@ -113,6 +118,8 @@ void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c)
 void verifyGeneratedMultitrack(const GeneratedMultitrack& bank,const std::atomic_bool* c){
     check(c);verifyGeneratedAudio(bank.mix,c);
     if(!std::isfinite(bank.gain)||bank.gain<=0||bank.gain>(bank.mastering?4:1))reject();
+    if(bank.spatial){if(!bank.mastering)reject();validateSpatial(*bank.spatial,bank.spatialBpm);}
+    else if(bank.spatialBpm!=0)reject();
     if(bank.mastering){
         validateMix(*bank.mastering);
         if(bank.mix.peak>dbGain(ceilingsDb[bank.mastering->ceiling])+1.0/32768||
@@ -216,8 +223,110 @@ std::string mixPrompt(std::string_view request,const GeneratedMultitrack& source
     for(std::size_t k=0;k<7;++k)p<<"\n"<<stemNames[k]<<" active="<<source.active[k]<<" peak="<<source.stems[k].peak<<" rms="<<source.stems[k].rms;
     return p.str();
 }
-GeneratedMultitrack mixAndMasterMultitrack(GeneratedMultitrack source,const MixDesign& design,const std::atomic_bool* c){
-    check(c);validateMix(design);verifyGeneratedMultitrack(source,c);
+std::string_view spatialGrammar() noexcept{
+    return R"GRAM(root ::= "SPACE1\n" patch " " patch " " patch " " patch " " patch " " patch " " patch "\n" digit digit "\nEND"
+patch ::= digit digit digit digit
+digit ::= [0-3]
+)GRAM";
+}
+std::string serializeSpatialDesign(const SpatialDesign& design){
+    validateSpatial(design,120);std::string out="SPACE1\n";
+    for(std::size_t k=0;k<7;++k){
+        if(k)out+=' ';
+        const auto p=design.tracks[k];for(int v:{p.reverb,p.delay,p.width,p.depth})out+=static_cast<char>('0'+v);
+    }
+    out+='\n';out+=static_cast<char>('0'+design.room);out+=static_cast<char>('0'+design.division);
+    return out+"\nEND";
+}
+SpatialDesign parseSpatialDesign(std::string_view output){
+    if(output.size()!=48||!output.starts_with("SPACE1\n")||!output.ends_with("\nEND"))reject();
+    const auto digit=[&](std::size_t i){const auto v=output[i];if(v<'0'||v>'3')reject();return v-'0';};
+    SpatialDesign out;
+    for(std::size_t k=0;k<7;++k){
+        const auto i=7+5*k;out.tracks[k]={digit(i),digit(i+1),digit(i+2),digit(i+3)};
+        if(output[i+4]!=(k==6?'\n':' '))reject();
+    }
+    out.room=digit(42);out.division=digit(43);
+    if(serializeSpatialDesign(out)!=output)reject();
+    return out;
+}
+std::string spatialSummary(const SpatialDesign& design){
+    validateSpatial(design,120);
+    constexpr std::array<std::string_view,4> levels{"Off","Léger/Light","Moyen/Medium","Fort/Strong"};
+    constexpr std::array<std::string_view,4> widths{"Étroit/Narrow","Original","Large/Wide","Très large/Extra wide"};
+    constexpr std::array<std::string_view,4> depths{"Proche/Near","Avant/Front","Milieu/Mid","Fond/Back"};
+    constexpr std::array<std::string_view,4> rooms{"Studio","Room","Hall","Large hall"};
+    constexpr std::array<std::string_view,4> divisions{"1/16","1/8","1/8 pointée/dotted","1/4"};
+    std::ostringstream s;s<<"SPACE1: "<<rooms[design.room]<<", "<<divisions[design.division];
+    for(std::size_t k=0;k<7;++k){
+        auto p=design.tracks[k];s<<"\n"<<stemNames[k]<<": Reverb "<<levels[p.reverb]<<", Delay "<<levels[p.delay]<<", "<<widths[p.width]<<", "<<depths[p.depth];
+    }
+    return s.str();
+}
+std::string spatialPrompt(std::string_view request,int bpm,const MixDesign& mix,const GeneratedMultitrack& source){
+    if(request.empty()||request.size()>1000||bpm<60||bpm>160)reject();
+    std::ostringstream p;p.imbue(std::locale::classic());
+    p<<"Design complementary stereo effects for seven generated tracks. Output SPACE1, newline, seven four-digit patches separated by spaces in order chords,bass,lead,drums,strings,winds,brass. Digits 0-3: reverb send (off,light,medium,strong), ping-pong delay send (off,light,medium,strong), stereo width (narrow,original,wide,extra wide), depth (near,front,mid,back). Next newline two digits: room (studio,room,hall,large hall), tempo delay division (1/16,1/8,dotted 1/8,1/4). Finish newline END. Keep bass and drums focused and avoid excessive wet effects. No prose. Goal: "<<request<<"\nBPM="<<bpm<<"\n"<<serializeMixDesign(mix);
+    p<<std::setprecision(4);for(std::size_t k=0;k<7;++k)p<<"\n"<<stemNames[k]<<" active="<<source.active[k]<<" peak="<<source.stems[k].peak<<" rms="<<source.stems[k].rms;
+    return p.str();
+}
+namespace {
+// Independent per-lane wet returns: no cross-instrument bleed, no dry latency.
+// All rings are bounded and reused for one lane; feedback is strictly sub-unity.
+struct SpatialRing {
+    std::vector<float> data;
+    std::size_t index=0;
+    double damping=0;
+    explicit SpatialRing(std::size_t frames):data(frames){}
+    double read()const{return data[index];}
+    void push(double value){data[index]=static_cast<float>(value);if(++index==data.size())index=0;}
+    double comb(double x,double feedback){
+        const auto delayed=read();damping+=.32*(delayed-damping);
+        push(x+feedback*damping);return delayed;
+    }
+};
+void processSpatial(std::vector<float>& lane,const SpatialPatch& patch,const SpatialDesign& design,int bpm,const std::atomic_bool* c){
+    if(patch.reverb==0&&patch.delay==0&&patch.width==1&&patch.depth==0)return;
+    constexpr std::array<double,4> send{0,.10,.20,.32},delaySend{0,.09,.18,.28};
+    constexpr std::array<double,4> width{.5,1,1.35,1.65},distance{1,.92,.82,.70};
+    constexpr std::array<double,4> depthCut{18000,8500,4700,2600};
+    constexpr std::array<double,4> roomScale{.65,1,1.45,1.9},feedback{.36,.51,.65,.76};
+    constexpr std::array<double,4> division{.25,.5,.75,1};
+    const auto delayFrames=static_cast<std::size_t>(std::lround(sr*60.0/bpm*division[design.division]));
+    SpatialRing echoL(patch.delay?delayFrames:1),echoR(patch.delay?delayFrames:1);
+    auto roomFrames=[&](double ms){return static_cast<std::size_t>(std::lround(sr*.001*ms*roomScale[design.room]));};
+    SpatialRing a(patch.reverb?roomFrames(29.7):1),b(patch.reverb?roomFrames(37.1):1),
+                d(patch.reverb?roomFrames(31.3):1),e(patch.reverb?roomFrames(41.1):1);
+    const auto alpha=1-std::exp(-2*pi*depthCut[patch.depth]/sr);
+    double lowL=0,lowR=0;
+    const auto frames=lane.size()/2;
+    constexpr std::size_t fadeFrames=sr/20;
+    for(std::size_t j=0;j<frames;++j){
+        if((j&4095u)==0)check(c);
+        auto l=static_cast<double>(lane[2*j]),r=static_cast<double>(lane[2*j+1]);
+        if(patch.depth){lowL+=alpha*(l-lowL);lowR+=alpha*(r-lowR);l=distance[patch.depth]*lowL;r=distance[patch.depth]*lowR;}
+        const auto mid=(l+r)*.5,side=(l-r)*.5*width[patch.width];l=mid+side;r=mid-side;
+        double wetL=0,wetR=0;
+        if(patch.delay){
+            const auto dl=echoL.read(),dr=echoR.read();
+            echoL.push(l+.32*dr);echoR.push(r+.32*dl);
+            wetL+=delaySend[patch.delay]*dl;wetR+=delaySend[patch.delay]*dr;
+        }
+        if(patch.reverb){
+            const auto f=feedback[design.room];
+            wetL+=send[patch.reverb]*(a.comb(l+.15*r,f)+b.comb(r+.15*l,f))*.5;
+            wetR+=send[patch.reverb]*(d.comb(r+.15*l,f)+e.comb(l+.15*r,f))*.5;
+        }
+        // Keep exact score duration. Fade just the wet return over the last 50 ms;
+        // the original dry ending is preserved and all stems remain aligned.
+        const auto tail=std::min(1.0,static_cast<double>(frames-1-j)/fadeFrames);
+        lane[2*j]=static_cast<float>(l+wetL*tail);lane[2*j+1]=static_cast<float>(r+wetR*tail);
+    }
+}
+}
+namespace {
+GeneratedMultitrack mixMaster(GeneratedMultitrack source,const MixDesign& design,const SpatialDesign* spatial,int bpm,const std::atomic_bool* c){
+    check(c);validateMix(design);if(spatial)validateSpatial(*spatial,bpm);verifyGeneratedMultitrack(source,c);
     const auto frames=source.mix.frames;source.mix={};
     std::array<std::vector<float>,7> lanes;
     constexpr std::array<double,4> gainDb{-6,-3,0,3};
@@ -245,8 +354,18 @@ GeneratedMultitrack mixAndMasterMultitrack(GeneratedMultitrack source,const MixD
             lane[i]=static_cast<float>(l*reduction);lane[i+1]=static_cast<float>(r*reduction);
         }
         raw={};
+        if(spatial)processSpatial(lane,spatial->tracks[k],*spatial,bpm,c);
     }
-    GeneratedMultitrack result;result.mastering=design;finishMultitrack(result,lanes,frames,c);return result;
+    GeneratedMultitrack result;result.mastering=design;
+    if(spatial){result.spatial=*spatial;result.spatialBpm=bpm;}
+    finishMultitrack(result,lanes,frames,c);return result;
+}
+}
+GeneratedMultitrack mixAndMasterMultitrack(GeneratedMultitrack source,const MixDesign& design,const std::atomic_bool* c){
+    return mixMaster(std::move(source),design,nullptr,0,c);
+}
+GeneratedMultitrack mixAndMasterSpatialMultitrack(GeneratedMultitrack source,const MixDesign& mix,const SpatialDesign& spatial,int bpm,const std::atomic_bool* c){
+    return mixMaster(std::move(source),mix,&spatial,bpm,c);
 }
 std::array<AudioSynthesisProfile,4> audioSynthesisProfiles(const GenerationPlan& plan){
     if(plan.protocolVersion!=9||!plan.style||!plan.arrangement||!plan.expression||!plan.orchestration||!plan.reasoning)reject();
@@ -621,10 +740,11 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,cons
         write("00-Mix.wav",bank.mix.wav);
         for(std::size_t k=0;k<7;++k)write(stemNames[k],bank.stems[k].wav);
         std::ostringstream manifest;manifest.imbue(std::locale::classic());
-        manifest<<"LIBERTY NEXUS AI v0.5.5\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
+        manifest<<"LIBERTY NEXUS AI v0.5.6\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
                 <<"\nshared_gain="<<std::setprecision(17)<<bank.gain<<"\n";
         for(std::size_t k=0;k<7;++k)manifest<<stemNames[k]<<" active="<<bank.active[k]<<"\n";
         if(bank.mastering)manifest<<serializeMixDesign(*bank.mastering)<<"\nMaster RMS dBFS="<<20*std::log10(bank.mix.rms)<<"\nMaster sample peak dBFS="<<20*std::log10(bank.mix.peak)<<"\n";
+        if(bank.spatial)manifest<<serializeSpatialDesign(*bank.spatial)<<"\nSpatial BPM="<<bank.spatialBpm<<"\n";
         manifest<<"Somme exacte PCM des 7 stems = 00-Mix.wav / Exact PCM sum.\n";
         const auto description=manifest.str();
         write("manifest.txt",std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(description.data()),description.size()));

@@ -436,11 +436,23 @@ int main(int argc,char** argv){
     const auto mixing=nexus::parseMixDesign(mixOutput);
     if(nexus::serializeMixDesign(mixing)!=mixOutput)throw std::runtime_error("MIX1 roundtrip failed");
     const auto oldFrames=bank.mix.frames;
-    auto mastered=nexus::mixAndMasterMultitrack(std::move(bank),mixing,cancel.get());
+    auto mastered=nexus::mixAndMasterMultitrack(bank,mixing,cancel.get());
     nexus::verifyGeneratedMultitrack(mastered,cancel.get());
     if(mastered.mix.frames!=oldFrames||!mastered.mastering)throw std::runtime_error("Mix/master gate failed");
     std::cout<<"NEURAL_MIX_MASTER_PASS; tracks=7 frames="<<mastered.mix.frames<<" rms="<<mastered.mix.rms
         <<" sample_peak="<<mastered.mix.peak<<" gain="<<mastered.gain<<" elapsed_s="<<seconds(mixStart)<<"\n"<<mixOutput<<"\n";
+    mastered={};
+    const auto spatialStart=Clock::now();
+    auto spatialModel=nexus::makeGgufSpatialModel(cancel,compute);
+    spatialModel->load(std::filesystem::u8path(argv[1]));
+    const auto spatialOutput=spatialModel->infer(nexus::spatialPrompt("Natural room depth and complementary stereo space, rhythmic echoes sparingly.",finalized.plan.bpm,mixing,bank),"composer");
+    const auto spatial=nexus::parseSpatialDesign(spatialOutput);
+    if(nexus::serializeSpatialDesign(spatial)!=spatialOutput)throw std::runtime_error("SPACE1 roundtrip failed");
+    auto spatialized=nexus::mixAndMasterSpatialMultitrack(std::move(bank),mixing,spatial,finalized.plan.bpm,cancel.get());
+    nexus::verifyGeneratedMultitrack(spatialized,cancel.get());
+    if(spatialized.mix.frames!=oldFrames||!spatialized.spatial||spatialized.spatialBpm!=finalized.plan.bpm)throw std::runtime_error("Spatial gate failed");
+    std::cout<<"NEURAL_SPATIAL_EFFECTS_PASS; tracks=7 frames="<<spatialized.mix.frames<<" rms="<<spatialized.mix.rms
+        <<" sample_peak="<<spatialized.mix.peak<<" bpm="<<spatialized.spatialBpm<<" elapsed_s="<<seconds(spatialStart)<<"\n"<<spatialOutput<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

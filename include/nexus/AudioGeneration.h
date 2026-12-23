@@ -48,18 +48,30 @@ std::string_view mixGrammar() noexcept;
 MixDesign parseMixDesign(std::string_view);
 std::string serializeMixDesign(const MixDesign&);
 std::string mixSummary(const MixDesign&);
+// SPACE1: per-track sends, stereo width, depth, plus room and rhythmic division.
+struct SpatialPatch {int reverb=0,delay=0,width=1,depth=0;};
+struct SpatialDesign {std::array<SpatialPatch,7> tracks{};int room=1,division=1;};
+std::string_view spatialGrammar() noexcept;
+SpatialDesign parseSpatialDesign(std::string_view);
+std::string serializeSpatialDesign(const SpatialDesign&);
+std::string spatialSummary(const SpatialDesign&);
 struct GeneratedMultitrack {
     GeneratedAudio mix;
     std::array<GeneratedAudio,7> stems;
     std::array<bool,7> active{};
     double gain=1;
     std::optional<MixDesign> mastering;
+    std::optional<SpatialDesign> spatial;
+    int spatialBpm=0;
 };
 GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration&,const AudioToneDesign&,
                                           const InstrumentDesign&,const std::atomic_bool* cancelled=nullptr);
 std::string mixPrompt(std::string_view request,const GeneratedMultitrack&);
 GeneratedMultitrack mixAndMasterMultitrack(GeneratedMultitrack source,const MixDesign&,
                                           const std::atomic_bool* cancelled=nullptr);
+std::string spatialPrompt(std::string_view request,int bpm,const MixDesign&,const GeneratedMultitrack&);
+GeneratedMultitrack mixAndMasterSpatialMultitrack(GeneratedMultitrack source,const MixDesign&,
+    const SpatialDesign&,int bpm,const std::atomic_bool* cancelled=nullptr);
 void verifyGeneratedMultitrack(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 // Create a fresh numbered subdirectory; never overwrite existing files.
 // On failure/cancellation, remove only the files and directory created by this call.
