@@ -1,6 +1,7 @@
 #pragma once
 #include "nexus/MusicalGeneration.h"
 #include <atomic>
+#include <limits>
 #include <filesystem>
 namespace nexus {
 inline constexpr unsigned audioGenerationSampleRate=48000;
@@ -55,6 +56,16 @@ std::string_view spatialGrammar() noexcept;
 SpatialDesign parseSpatialDesign(std::string_view);
 std::string serializeSpatialDesign(const SpatialDesign&);
 std::string spatialSummary(const SpatialDesign&);
+struct MasterDesign {int loudness=1,truePeak=1;};
+struct AudioAnalysis {
+    double lufs=-std::numeric_limits<double>::infinity(), truePeak=0, crestDb=0;
+    std::array<double,6> bands{};
+};
+std::string_view masterGrammar() noexcept;
+MasterDesign parseMasterDesign(std::string_view);
+std::string serializeMasterDesign(const MasterDesign&);
+AudioAnalysis analyzeAudio(const GeneratedAudio&,const std::atomic_bool* cancelled=nullptr);
+std::string analysisSummary(const AudioAnalysis&);
 struct GeneratedMultitrack {
     GeneratedAudio mix;
     std::array<GeneratedAudio,7> stems;
@@ -63,6 +74,8 @@ struct GeneratedMultitrack {
     std::optional<MixDesign> mastering;
     std::optional<SpatialDesign> spatial;
     int spatialBpm=0;
+    std::optional<MasterDesign> professional;
+    double professionalGain=1;
 };
 GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration&,const AudioToneDesign&,
                                           const InstrumentDesign&,const std::atomic_bool* cancelled=nullptr);
@@ -72,6 +85,9 @@ GeneratedMultitrack mixAndMasterMultitrack(GeneratedMultitrack source,const MixD
 std::string spatialPrompt(std::string_view request,int bpm,const MixDesign&,const GeneratedMultitrack&);
 GeneratedMultitrack mixAndMasterSpatialMultitrack(GeneratedMultitrack source,const MixDesign&,
     const SpatialDesign&,int bpm,const std::atomic_bool* cancelled=nullptr);
+std::string spectralOverlapSummary(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
+std::string masterPrompt(std::string_view request,const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
+GeneratedMultitrack masterAnalyzedMultitrack(GeneratedMultitrack source,const MasterDesign&,const std::atomic_bool* cancelled=nullptr);
 void verifyGeneratedMultitrack(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 // Create a fresh numbered subdirectory; never overwrite existing files.
 // On failure/cancellation, remove only the files and directory created by this call.
@@ -80,4 +96,5 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack&,const std
 // Strict PCM16 stereo RIFF inspection, including non-silence and headroom.
 void verifyGeneratedAudio(const GeneratedAudio&,const std::atomic_bool* cancelled=nullptr);
 }
+
 

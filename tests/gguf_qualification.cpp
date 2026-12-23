@@ -1,3 +1,4 @@
+#include <cmath>
 // Prevent the Windows SDK min/max macros from rewriting std::min/std::max.
 #if defined(_WIN32) && !defined(NOMINMAX)
 #define NOMINMAX
@@ -457,6 +458,17 @@ int main(int argc,char** argv){
     if(spatialized.mix.frames!=oldFrames||!spatialized.spatial||spatialized.spatialBpm!=finalized.plan.bpm)throw std::runtime_error("Spatial gate failed");
     std::cout<<"NEURAL_SPATIAL_EFFECTS_PASS; tracks=7 frames="<<spatialized.mix.frames<<" rms="<<spatialized.mix.rms
         <<" sample_peak="<<spatialized.mix.peak<<" bpm="<<spatialized.spatialBpm<<" elapsed_s="<<seconds(spatialStart)<<"\n"<<spatialOutput<<"\n";
+    std::cout<<"NEURAL_PROFESSIONAL_MASTER_START\n"<<std::flush;
+    auto masterModel=nexus::makeGgufMasterModel(cancel,compute);
+    masterModel->load(std::filesystem::u8path(argv[1]));
+    const auto masterOutput=masterModel->infer(nexus::masterPrompt("Balanced final master, preserve transients and headroom.",spatialized,cancel.get()),"composer");
+    const auto masterDesign=nexus::parseMasterDesign(masterOutput);
+    if(nexus::serializeMasterDesign(masterDesign)!=masterOutput)throw std::runtime_error("MASTER1 roundtrip failed");
+    auto professional=nexus::masterAnalyzedMultitrack(std::move(spatialized),masterDesign,cancel.get());
+    nexus::verifyGeneratedMultitrack(professional,cancel.get());
+    const auto measurements=nexus::analyzeAudio(professional.mix,cancel.get());
+    if(!professional.professional||professional.mix.frames!=oldFrames||!std::isfinite(measurements.lufs))throw std::runtime_error("Professional master gate failed");
+    std::cout<<"NEURAL_PROFESSIONAL_MASTER_PASS; frames="<<professional.mix.frames<<" "<<nexus::analysisSummary(measurements)<<"\n"<<masterOutput<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
@@ -472,4 +484,5 @@ int main(int argc,char** argv){
  std::cout<<"BENCHMARK_STAGE_PASS; HUMAN_AUDIO_QUALIFICATION_PENDING\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }
+
 

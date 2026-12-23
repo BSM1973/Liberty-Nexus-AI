@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <complex>
+#include <numeric>
 namespace nexus {
 namespace {
 constexpr unsigned sr=audioGenerationSampleRate;
@@ -111,13 +113,123 @@ void validateSpatial(const SpatialDesign& design,int bpm){
     if(bpm<60||bpm>160||!valid(design.room)||!valid(design.division))reject();
     for(auto p:design.tracks)if(!valid(p.reverb)||!valid(p.delay)||!valid(p.width)||!valid(p.depth))reject();
 }
+constexpr std::array<double,4> professionalLufs{-23,-18,-14,-12};
+constexpr std::array<double,4> professionalPeaks{-3,-2,-1,-.5};
+void validateMaster(const MasterDesign& p){
+    if(p.loudness<0||p.loudness>3||p.truePeak<0||p.truePeak>3)reject();
+}
 void finishWave(GeneratedAudio& out,const Level& l){out.peak=l.peak;out.rms=std::sqrt(l.energy/(out.frames*2.0));}
 constexpr std::array<std::string_view,7> stemNames{"01-Accords.wav","02-Basse.wav","03-Melodie.wav","04-Batterie.wav","05-Cordes.wav","06-Bois.wav","07-Cuivres.wav"};
+}
+namespace {
+struct MeterBiquad {
+    double b0,b1,b2,a1,a2,z1=0,z2=0;
+    double step(double x){const auto y=b0*x+z1;z1=b1*x-a1*y+z2;z2=b2*x-a2*y;return y;}
+};
+double gatedLoudness(const GeneratedAudio& audio,const std::atomic_bool* c){
+    // ITU-R BS.1770-5 Annex 1, 48 kHz stereo; complete 400 ms windows, 100 ms hop.
+    std::array<MeterBiquad,2> shelf{{{1.53512485958697,-2.69169618940638,1.19839281085285,-1.69065929318241,.73248077421585},{1.53512485958697,-2.69169618940638,1.19839281085285,-1.69065929318241,.73248077421585}}};
+    std::array<MeterBiquad,2> hp{{{1,-2,1,-1.99004745483398,.99007225036621},{1,-2,1,-1.99004745483398,.99007225036621}}};
+    constexpr unsigned hop=4800,block=4*hop;
+    std::array<double,4> segments{};std::vector<double> energies;double e=0;
+    for(unsigned i=0;i<audio.frames;++i){
+        if((i&4095u)==0)check(c);
+        for(unsigned ch=0;ch<2;++ch){auto v=hp[ch].step(shelf[ch].step(pcmSample(audio,2ull*i+ch)/32768.0));e+=v*v;}
+        if((i+1)%hop==0){segments[(i/hop)%4]=e;e=0;
+            if(i+1>=block)energies.push_back(std::accumulate(segments.begin(),segments.end(),0.0)/block);}
+    }
+    const auto absolute=std::pow(10.,(-70+.691)/10);
+    auto meanAbove=[&](double threshold){double sum=0;unsigned n=0;for(auto v:energies)if(v>threshold){sum+=v;++n;}return n?sum/n:0.;};
+    const auto mean=meanAbove(absolute),gated=meanAbove(std::max(absolute,mean*.1));
+    return gated>0?-.691+10*std::log10(gated):-std::numeric_limits<double>::infinity();
+}
+double truePeak4x(const GeneratedAudio& audio,const std::atomic_bool* c){
+    // BS.1770-5 Annex 2 example 4-phase FIR; coefficients exactly in Q13.
+    constexpr double h[4][12]={
+        {14,90,-161,272,-487,1125,7964,-838,390,-218,122,-68},
+        {-239,240,-424,730,-1364,3810,6388,-1641,832,-477,271,-155},
+        {-155,271,-477,832,-1641,6388,3810,-1364,730,-424,240,-239},
+        {-68,122,-218,390,-838,7964,1125,-487,272,-161,90,14}};
+    double peak=audio.peak;
+    for(unsigned ch=0;ch<2;++ch){
+        std::array<double,12> history{};
+        for(unsigned i=0;i<audio.frames+11;++i){
+            if((i&4095u)==0)check(c);
+            for(unsigned k=11;k>0;--k)history[k]=history[k-1];
+            history[0]=i<audio.frames?pcmSample(audio,2ull*i+ch)/32768.0:0;
+            for(const auto& phase:h){double v=0;for(unsigned k=0;k<12;++k)v+=history[k]*phase[k];peak=std::max(peak,std::abs(v)/8192.0);}
+        }
+    }
+    return peak;
+}
+std::array<double,6> spectralBands(const GeneratedAudio& audio,const std::atomic_bool* c){
+    // Sampled Hann-window FFT; energy fractions, not a psychoacoustic masking model.
+    constexpr unsigned n=2048,hop=8192;
+    constexpr double edge[]{120,350,1000,3500,10000};
+    std::array<double,6> bands{};std::array<std::complex<double>,n> data{};
+    for(unsigned start=0;start<audio.frames;start+=hop)for(unsigned ch=0;ch<2;++ch){
+        check(c);
+        for(unsigned k=0;k<n;++k){const auto v=start+k<audio.frames?pcmSample(audio,2ull*(start+k)+ch)/32768.0:0;data[k]=v*(.5-.5*std::cos(2*pi*k/(n-1)));}
+        for(unsigned i=1,j=0;i<n;++i){unsigned bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j)std::swap(data[i],data[j]);}
+        for(unsigned len=2;len<=n;len*=2){const auto step=std::polar(1.,-2*pi/len);for(unsigned i=0;i<n;i+=len){std::complex<double> w=1;for(unsigned j=0;j<len/2;++j){auto a=data[i+j],b=data[i+j+len/2]*w;data[i+j]=a+b;data[i+j+len/2]=a-b;w*=step;}}}
+        for(unsigned k=0;k<=n/2;++k){unsigned b=0;while(b<5&&double(k)*sr/n>=edge[b])++b;bands[b]+=std::norm(data[k]);}
+    }
+    const auto sum=std::accumulate(bands.begin(),bands.end(),0.0);if(sum>0)for(auto& v:bands)v/=sum;
+    return bands;
+}
+}
+AudioAnalysis analyzeAudio(const GeneratedAudio& audio,const std::atomic_bool* c){
+    verifyAudio(audio,c,true);AudioAnalysis out;
+    out.lufs=gatedLoudness(audio,c);out.truePeak=truePeak4x(audio,c);
+    out.crestDb=audio.rms>0?20*std::log10(audio.peak/audio.rms):0;
+    out.bands=spectralBands(audio,c);return out;
+}
+std::string analysisSummary(const AudioAnalysis& a){
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
+    s<<"LUFS-I=";if(std::isfinite(a.lufs))s<<a.lufs;else s<<"N/A";
+    s<<"; True Peak (4x) dBTP=";if(a.truePeak>0)s<<20*std::log10(a.truePeak);else s<<"N/A";
+    s<<"; Crest dB="<<a.crestDb<<"; Band energy %:";
+    for(auto b:a.bands)s<<" "<<100*b;
+    return s.str();
+}
+std::string_view masterGrammar() noexcept{return R"GRAM(root ::= "MASTER1\n" digit digit "\nEND"
+digit ::= [0-3]
+)GRAM";}
+std::string serializeMasterDesign(const MasterDesign& p){validateMaster(p);return std::string("MASTER1\n")+char('0'+p.loudness)+char('0'+p.truePeak)+"\nEND";}
+MasterDesign parseMasterDesign(std::string_view s){
+    if(s.size()!=14||!s.starts_with("MASTER1\n")||!s.ends_with("\nEND"))reject();
+    MasterDesign p{s[8]-'0',s[9]-'0'};if(serializeMasterDesign(p)!=s)reject();return p;
+}
+std::string masterPrompt(std::string_view request,const GeneratedMultitrack& bank,const std::atomic_bool* c){
+    if(request.empty()||request.size()>1000)reject();
+    verifyGeneratedMultitrack(bank,c);
+    std::ostringstream s;s.imbue(std::locale::classic());
+    s<<"Choose final loudness and true peak ceiling using measured audio. Output MASTER1, newline, two digits: integrated target (0=-23,1=-18,2=-14,3=-12 LUFS), true peak ceiling (0=-3,1=-2,2=-1,3=-0.5 dBTP), newline END. Peak and previous RMS guard take priority. Preserve dynamics. No prose. Goal: "<<request<<"\n"<<analysisSummary(analyzeAudio(bank.mix,c));
+    s<<"\n"<<spectralOverlapSummary(bank,c);
+    return s.str();
+}
+std::string spectralOverlapSummary(const GeneratedMultitrack& bank,const std::atomic_bool* c){
+    // Validate each input before accessing PCM directly.
+    std::ostringstream s;s.imbue(std::locale::classic());
+    std::array<unsigned,6> overlap{};
+    s<<"\nStem band energy fractions: 0-120,120-350,350-1000,1000-3500,3500-10000,10000-24000 Hz";
+    for(unsigned k=0;k<7;++k)if(bank.active[k]){
+        verifyAudio(bank.stems[k],c,true);auto bands=spectralBands(bank.stems[k],c);s<<"\n"<<stemNames[k]<<":";
+        for(unsigned b=0;b<6;++b){s<<" "<<std::fixed<<std::setprecision(2)<<bands[b];if(bands[b]>=.2)++overlap[b];}
+    }
+    s<<"\nPotential shared-band overlaps (>=2 stems, each >=20% energy):";
+    for(unsigned b=0;b<6;++b)if(overlap[b]>=2)s<<" "<<b+1;
+    return s.str();
 }
 void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c){verifyAudio(audio,c,false);}
 void verifyGeneratedMultitrack(const GeneratedMultitrack& bank,const std::atomic_bool* c){
     check(c);verifyGeneratedAudio(bank.mix,c);
     if(!std::isfinite(bank.gain)||bank.gain<=0||bank.gain>(bank.mastering?4:1))reject();
+    if(bank.professional){
+        validateMaster(*bank.professional);
+        if(!bank.mastering||!std::isfinite(bank.professionalGain)||bank.professionalGain<=0||bank.professionalGain>2||
+           truePeak4x(bank.mix,c)>dbGain(professionalPeaks[bank.professional->truePeak])+1e-6)reject();
+    }else if(bank.professionalGain!=1)reject();
     if(bank.spatial){if(!bank.mastering)reject();validateSpatial(*bank.spatial,bank.spatialBpm);}
     else if(bank.spatialBpm!=0)reject();
     if(bank.mastering){
@@ -713,6 +825,30 @@ GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration& score,const
     (void)render(score,c,AudioSynthesisMode::advanced,&tone,&instruments,0,&out);
     return out;
 }
+GeneratedMultitrack masterAnalyzedMultitrack(GeneratedMultitrack source,const MasterDesign& design,const std::atomic_bool* c){
+    check(c);validateMaster(design);verifyGeneratedMultitrack(source,c);
+    if(!source.mastering||source.professional)reject();
+    const auto a=analyzeAudio(source.mix,c);
+    // Bounded shared gain only; preserve MIX1 RMS and sample ceilings.
+    double peak=source.mix.peak;for(auto& stem:source.stems)peak=std::max(peak,stem.peak);
+    const auto target=std::isfinite(a.lufs)?dbGain(professionalLufs[design.loudness]-a.lufs):1.;
+    const auto cap=std::min(headroom,dbGain(ceilingsDb[source.mastering->ceiling]));
+    const auto scale=std::min({2.,target,(cap-.001)/peak,(dbGain(rmsTargetsDb[source.mastering->target])-.001)/source.mix.rms,(dbGain(professionalPeaks[design.truePeak])-.001)/a.truePeak});
+    GeneratedMultitrack out;out.gain=source.gain;out.mastering=source.mastering;out.spatial=source.spatial;out.spatialBpm=source.spatialBpm;
+    out.professional=design;out.professionalGain=scale;
+    const auto frames=source.mix.frames;source.mix={};
+    startWave(out.mix,frames);for(auto& stem:out.stems)startWave(stem,frames);
+    Level master;std::array<Level,7> levels{};
+    for(std::size_t i=0;i<2ull*frames;++i){
+        if((i&8191u)==0)check(c);
+        int sum=0;
+        for(unsigned k=0;k<7;++k){const auto v=static_cast<int>(std::lround(pcmSample(source.stems[k],i)*scale));sum+=v;collect(levels[k],v);le(out.stems[k].wav,static_cast<std::uint16_t>(v),2);}
+        if(sum<-32768||sum>32767)reject();
+        collect(master,sum);le(out.mix.wav,static_cast<std::uint16_t>(sum),2);
+    }
+    finishWave(out.mix,master);for(unsigned k=0;k<7;++k){finishWave(out.stems[k],levels[k]);out.active[k]=out.stems[k].peak>0;}
+    verifyGeneratedMultitrack(out,c);return out;
+}
 std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,const std::filesystem::path& parent,const std::atomic_bool* c){
     verifyGeneratedMultitrack(bank,c);
     if(!std::filesystem::is_directory(parent))reject();
@@ -740,11 +876,12 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,cons
         write("00-Mix.wav",bank.mix.wav);
         for(std::size_t k=0;k<7;++k)write(stemNames[k],bank.stems[k].wav);
         std::ostringstream manifest;manifest.imbue(std::locale::classic());
-        manifest<<"LIBERTY NEXUS AI v0.5.6\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
+        manifest<<"LIBERTY NEXUS AI v0.5.7\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
                 <<"\nshared_gain="<<std::setprecision(17)<<bank.gain<<"\n";
         for(std::size_t k=0;k<7;++k)manifest<<stemNames[k]<<" active="<<bank.active[k]<<"\n";
         if(bank.mastering)manifest<<serializeMixDesign(*bank.mastering)<<"\nMaster RMS dBFS="<<20*std::log10(bank.mix.rms)<<"\nMaster sample peak dBFS="<<20*std::log10(bank.mix.peak)<<"\n";
         if(bank.spatial)manifest<<serializeSpatialDesign(*bank.spatial)<<"\nSpatial BPM="<<bank.spatialBpm<<"\n";
+        if(bank.professional)manifest<<serializeMasterDesign(*bank.professional)<<"\nProfessional shared gain="<<bank.professionalGain<<"\n"<<analysisSummary(analyzeAudio(bank.mix,c))<<"\n"<<spectralOverlapSummary(bank,c)<<"\n";
         manifest<<"Somme exacte PCM des 7 stems = 00-Mix.wav / Exact PCM sum.\n";
         const auto description=manifest.str();
         write("manifest.txt",std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(description.data()),description.size()));
@@ -757,4 +894,5 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,cons
     }
 }
 }
+
 
