@@ -8,6 +8,7 @@ on:
       - 'tools/test_neural_benchmark.py'
       - 'tests/gguf_qualification.cpp'
       - 'src/core/GgufModel.cpp'
+      - 'src/core/AudioGeneration.cpp'
       - 'src/core/ResourceCache.cpp'
       - 'src/core/MusicalIntelligence.cpp'
       - 'src/core/HarmonicIntelligence.cpp'
@@ -26,7 +27,7 @@ permissions:
   contents: read
 jobs:
   benchmark:
-    timeout-minutes: 100
+    timeout-minutes: ${{ matrix.job_timeout }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,15 +35,19 @@ jobs:
           - os: macos-15
             mode: cpu
             profile: ci-short
+            job_timeout: 100
           - os: macos-15
             mode: auto
             profile: ci-context
+            job_timeout: 100
           - os: macos-15
             mode: auto
             profile: ci-generation
+            job_timeout: 145
           - os: windows-2022
             mode: cpu
             profile: ci-short
+            job_timeout: 100
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -65,3 +70,4 @@ jobs:
           name: neural-benchmark-${{ matrix.os }}-${{ matrix.mode }}-${{ matrix.profile }}
           path: benchmark-report.txt
           if-no-files-found: warn
+

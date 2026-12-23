@@ -20,3 +20,13 @@ and the exact PCM sum of seven processed stems reconstructs the master.
 Export preserves SPACE1, MIX1, BPM, levels and aligned WAVs.
 Actual GGUF benchmarks require NEURAL_SPATIAL_EFFECTS_PASS. No binaural/3D,
 convolution, true-peak, LUFS, or physical listening qualification is claimed.
+
+## CI timeout recovery (v0.5.6)
+
+Hosted macOS auto/ci-generation run 51324372067 completed the score, TONE1,
+INST1, seven-stem reconstruction and MIX1, but exceeded 4800 seconds during
+the SPACE1 phase. Increase only the generation process budget to 7200 seconds
+and its workflow job to 145 minutes, allowing build/setup overhead. Keep both
+CPU/context budgets and every required marker (including SPACE1), actual GPU
+offload checking, nonzero exit/timeout rejection, and DSP unchanged. Add
+flushed stage-start diagnostics. Physical qualification remains outstanding.

@@ -145,7 +145,7 @@ int main(int argc,char** argv){
  }
  if(generationRun){
     cancel->store(false);
-    std::cout<<"NEURAL_SCORE_GENERATION_START\n";
+    std::cout<<"NEURAL_SCORE_GENERATION_START\n"<<std::flush;
     const auto generationStart=Clock::now();
     auto gen=nexus::makeGgufGenerationModel(cancel,compute);
     gen->load(std::filesystem::u8path(argv[1]));
@@ -400,6 +400,7 @@ int main(int argc,char** argv){
         throw std::runtime_error("Advanced synthesis A/B gate failed");
     std::cout<<"NEURAL_ADVANCED_SYNTHESIS_PASS; sections=4 frames="<<audio.frames
         <<" reference_rms="<<referenceAudio.rms<<" advanced_rms="<<audio.rms<<" advanced_peak="<<audio.peak<<"\n";
+    std::cout<<"NEURAL_TIMBRE_DESIGN_START\n"<<std::flush;
     const auto toneStart=Clock::now();
     auto tone=nexus::makeGgufToneModel(cancel,compute);
     tone->load(std::filesystem::u8path(argv[1]));
@@ -411,6 +412,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_TIMBRE_DESIGN_PASS; patches=7 frames="<<designedAudio.frames
         <<" rms="<<designedAudio.rms<<" peak="<<designedAudio.peak<<" elapsed_s="<<seconds(toneStart)
         <<"\n"<<toneOutput<<"\n";
+    std::cout<<"NEURAL_INSTRUMENT_GENERATION_START\n"<<std::flush;
     const auto instrumentStart=Clock::now();
     auto instrumentModel=nexus::makeGgufInstrumentModel(cancel,compute);
     instrumentModel->load(std::filesystem::u8path(argv[1]));
@@ -429,6 +431,7 @@ int main(int argc,char** argv){
     if(bank.mix.frames!=instrumentAudio.frames)throw std::runtime_error("Neural stems duration mismatch");
     std::cout<<"NEURAL_MULTITRACK_STEMS_PASS; stems=7 active="<<std::count(bank.active.begin(),bank.active.end(),true)
         <<" frames="<<bank.mix.frames<<" shared_gain="<<bank.gain<<" peak="<<bank.mix.peak<<" elapsed_s="<<seconds(stemStart)<<"\n";
+    std::cout<<"NEURAL_MIX_MASTER_START\n"<<std::flush;
     const auto mixStart=Clock::now();
     auto mixer=nexus::makeGgufMixModel(cancel,compute);
     mixer->load(std::filesystem::u8path(argv[1]));
@@ -442,6 +445,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_MIX_MASTER_PASS; tracks=7 frames="<<mastered.mix.frames<<" rms="<<mastered.mix.rms
         <<" sample_peak="<<mastered.mix.peak<<" gain="<<mastered.gain<<" elapsed_s="<<seconds(mixStart)<<"\n"<<mixOutput<<"\n";
     mastered={};
+    std::cout<<"NEURAL_SPATIAL_EFFECTS_START\n"<<std::flush;
     const auto spatialStart=Clock::now();
     auto spatialModel=nexus::makeGgufSpatialModel(cancel,compute);
     spatialModel->load(std::filesystem::u8path(argv[1]));

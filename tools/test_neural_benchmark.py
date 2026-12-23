@@ -1,5 +1,5 @@
 import unittest
-from neural_benchmark import CONTEXT_MARKERS, GENERATION_MARKERS, report_passes
+from neural_benchmark import CONTEXT_MARKERS, GENERATION_MARKERS, TIMEOUTS, report_passes
 
 
 class BenchmarkGateTests(unittest.TestCase):
@@ -26,6 +26,14 @@ class BenchmarkGateTests(unittest.TestCase):
                 for marker in required:
                     self.assertFalse(report_passes(report.replace(marker, ""), 0, "auto", profile))
 
+    def test_spatial_generation_budget_and_gate(self):
+        self.assertEqual(TIMEOUTS["ci-generation"], 7200)
+        self.assertEqual(TIMEOUTS["ci-short"], 2400)
+        self.assertEqual(TIMEOUTS["ci-context"], 2400)
+        report = self.report("ci-generation")
+        self.assertFalse(report_passes(report.replace("NEURAL_SPATIAL_EFFECTS_PASS", "NEURAL_SPATIAL_EFFECTS_START"), 0, "auto", "ci-generation"))
+        self.assertFalse(report_passes(report + "\nBENCHMARK_TIMEOUT\n", 124, "auto", "ci-generation"))
+
     def test_wrong_workload(self):
         self.assertFalse(report_passes(self.report("ci-context"), 0, "auto", "ci-short"))
         self.assertFalse(report_passes(self.report("ci-generation"), 0, "auto", "ci-context"))
@@ -35,3 +43,4 @@ class BenchmarkGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

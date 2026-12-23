@@ -9,7 +9,10 @@ import urllib.request
 MODEL = pathlib.Path("benchmark-model.gguf")
 URL = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
 SHA = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
-TIMEOUTS = {"ci-short": 2400, "ci-context": 2400, "ci-generation": 4800}
+# Metal generation runs the complete score plus four independent design passes.
+# The v0.5.6 hosted run reached MIX1 at the former 4800 s limit; reserve
+# 120 minutes for the full chain without weakening any required pass marker.
+TIMEOUTS = {"ci-short": 2400, "ci-context": 2400, "ci-generation": 7200}
 CONTEXT_MARKERS = {
     "MID_CANCEL_PASS", "PRE_CANCEL_PASS", "FAILED_RELOAD_PASS",
     "MUSICAL_CONTEXT_GENERATION_PASS", "HARMONIC_CONTEXT_GENERATION_PASS",
