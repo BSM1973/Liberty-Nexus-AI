@@ -493,13 +493,21 @@ int main(int argc,char** argv){
     if(understood.frames!=corrected.mix.frames||understood.sampleRate!=48000||
         std::abs(understood.rms-corrected.mix.rms)>1e-10||understood.channels!=2)
         throw std::runtime_error("Audio understanding measurement mismatch");
+    const auto& spectral=understood.spectral;
+    double bandTotal=spectral.outsideFraction;
+    for(auto fraction:spectral.energyFractions){if(!std::isfinite(fraction)||fraction<0||fraction>1)throw std::runtime_error("Spectral band invalid");bandTotal+=fraction;}
+    if(spectral.fftSize!=8192||spectral.activeWindows<3||std::abs(bandTotal-1)>1e-8||
+       !std::isfinite(spectral.centroidHz)||spectral.centroidHz<=0||spectral.centroidHz>24000||
+       spectral.rolloff85Hz<=0||spectral.rolloff85Hz>24000||spectral.peaks.size()>6)
+        throw std::runtime_error("Advanced spectral measurement mismatch");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
-    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain the observed levels, without inventing features.",false),"mix");
+    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral concentrations and optional EQ audition, without inventing features.",false),"mix");
     understandingModel.reset();
     if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_PASS; frames="<<understood.frames<<" rms="<<understood.rms<<"\n"<<nexus::audioUnderstandingSummary(understood,false)<<"\n"<<interpretation<<"\n";
+    std::cout<<"NEURAL_SPECTRAL_INTELLIGENCE_PASS; bands=31 fft="<<spectral.fftSize<<" spectral_sum="<<bandTotal<<" peaks="<<spectral.peaks.size()<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

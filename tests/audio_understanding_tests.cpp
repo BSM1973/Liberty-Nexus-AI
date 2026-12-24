@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 using namespace nexus;
 namespace {
@@ -35,10 +36,28 @@ int main(){
     assert(std::abs(a.peak-.5)<.0001&&std::abs(a.rms-.5/std::sqrt(2.))<.0001);
     assert(std::abs(a.crestDb-3.0103)<.01&&a.stereoCorrelation>.999&&a.sideFraction<1e-10);
     assert(a.bands[2]+a.bands[3]>.95&&!a.tempoBpm&&a.clippedSamples==0);
+    const auto& d=a.spectral;
+    assert(d.fftSize==8192&&d.activeWindows>=3&&d.resolutionHz<6);
+    assert(std::abs(d.centroidHz-997)<4&&std::abs(d.rolloff85Hz-997)<15&&d.flatness<.01);
+    assert(d.energyFractions[17]>.99&&d.peaks.size()>=1&&std::abs(d.peaks[0].hz-997)<2);
+    assert(d.peaks[0].persistence>.9&&d.peaks[0].auditionCutDb>=-3&&d.peaks[0].auditionCutDb<=-1);
+    auto normalized=[](const SpectralDetail& s){return std::accumulate(s.energyFractions.begin(),s.energyFractions.end(),s.outsideFraction);};
+    assert(std::abs(normalized(d)-1)<1e-10);
+    auto hum=understandWav(wav(rate,rate*2,1,16,1,[](unsigned i,unsigned){return .2*std::sin(2*3.141592653589793*50*i/rate);}));
+    assert(!hum.spectral.peaks.empty()&&std::abs(hum.spectral.peaks[0].hz-50)<2);
+    std::uint32_t rng=12345;
+    auto noise=understandWav(wav(rate,rate*3,1,16,1,[&](unsigned,unsigned){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return .4*(double(rng)/4294967295.*2-1);}));
+    assert(noise.spectral.flatness>.8&&noise.spectral.peaks.empty());
+    auto lowRate=understandWav(wav(8000,16000,1,16,1,[](unsigned i,unsigned){return .2*std::sin(2*3.141592653589793*440*i/8000);}));
+    assert(!lowRate.spectral.covered[30]&&lowRate.spectral.covered[12]&&std::abs(normalized(lowRate.spectral)-1)<1e-10);
+    auto highRate=understandWav(wav(192000,192000,1,32,3,[](unsigned i,unsigned){return .2*std::sin(2*3.141592653589793*30000*i/192000);}));
+    assert(highRate.spectral.fftSize==32768&&highRate.spectral.outsideFraction>.99&&highRate.spectral.peaks.empty());
     auto opposite=wav(44100,44100,2,24,1,[](unsigned i,unsigned ch){return (ch?-1:1)*.25*std::sin(2*3.141592653589793*80*i/44100);});
     auto b=understandWav(opposite);assert(b.stereoCorrelation<-.999&&b.sideFraction>.999&&b.bands[0]>.9);
+    assert(b.spectral.energyFractions[6]>.95&&std::abs(b.spectral.centroidHz-80)<3);
     auto silence=understandWav(wav(44100,44100,1,32,1,[](unsigned,unsigned){return 0.;}));
     assert(silence.peak==0&&silence.rms==0&&!silence.tempoBpm&&silence.transients.empty());
+    assert(silence.spectral.activeWindows==0&&silence.spectral.peaks.empty());
     auto clicks=wav(rate,rate*6,1,16,1,[](unsigned i,unsigned){return i%24000<480?.5:0.;});
     const auto pulse=understandWav(clicks);assert(pulse.tempoBpm&&std::abs(*pulse.tempoBpm-120)<.01&&pulse.tempoConfidence>.99);
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
@@ -65,5 +84,7 @@ int main(){
     assert(audioUnderstandingPrompt(a,"Mix",true).find("Réponds en français")!=std::string::npos);
     assert(audioUnderstandingPrompt(pulse,"Mix",false).find("120.00")!=std::string::npos);
     rejects([&]{audioUnderstandingPrompt(a,std::string(1001,'x'));});
+    assert(audioUnderstandingPrompt(a,"Mix",false).find("Persistent narrow peaks")!=std::string::npos);
+    assert(audioUnderstandingPrompt(a,"Mix",false).find("no automatic correction")!=std::string::npos);
     std::cout<<audioUnderstandingSummary(a,false)<<"\n"<<audioUnderstandingSummary(pulse,false)<<"\n";
 }

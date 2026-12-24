@@ -38,7 +38,7 @@ class BenchmarkGateTests(unittest.TestCase):
     def test_cpu_final_lock_remains_required(self):
         report = self.report("ci-short").replace("offloaded 29/29", "offloaded 0/29")
         self.assertTrue(report_passes(report, 0, "cpu", "ci-short"))
-        for marker in ("NEURAL_AUDIO_QUALITY_PASS", "NEURAL_AUDIO_FINAL_LOCK_PASS", "NEURAL_AUDIO_UNDERSTANDING_PASS"):
+        for marker in ("NEURAL_AUDIO_QUALITY_PASS", "NEURAL_AUDIO_FINAL_LOCK_PASS", "NEURAL_AUDIO_UNDERSTANDING_PASS", "NEURAL_SPECTRAL_INTELLIGENCE_PASS"):
             self.assertFalse(report_passes(report.replace(marker, ""), 0, "cpu", "ci-short"))
         self.assertFalse(report_passes(report + "\nBENCHMARK_TIMEOUT\n", 124, "cpu", "ci-short"))
 
