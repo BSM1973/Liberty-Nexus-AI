@@ -71,6 +71,13 @@ struct QualityDesign {std::array<QualityPatch,7> tracks{};int ceiling=3,release=
 std::string_view qualityGrammar() noexcept;
 QualityDesign parseQualityDesign(std::string_view);
 std::string serializeQualityDesign(const QualityDesign&);
+// Render provenance is carried unchanged through every offline processing stage.
+struct AudioRenderProvenance {
+    AudioToneDesign tone;
+    InstrumentDesign instruments;
+    unsigned frames=0;
+    int bpm=0;
+};
 struct GeneratedMultitrack {
     GeneratedAudio mix;
     std::array<GeneratedAudio,7> stems;
@@ -83,6 +90,7 @@ struct GeneratedMultitrack {
     double professionalGain=1;
     std::optional<QualityDesign> quality;
     double qualityGain=1, limiterMinGain=1;
+    std::optional<AudioRenderProvenance> provenance;
 };
 GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration&,const AudioToneDesign&,
                                           const InstrumentDesign&,const std::atomic_bool* cancelled=nullptr);
@@ -98,6 +106,8 @@ GeneratedMultitrack masterAnalyzedMultitrack(GeneratedMultitrack source,const Ma
 std::string qualityPrompt(std::string_view request,const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 GeneratedMultitrack correctAudioQuality(GeneratedMultitrack source,const QualityDesign&,const std::atomic_bool* cancelled=nullptr);
 void verifyGeneratedMultitrack(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
+// Strict production gate, in addition to the generic (intermediate) validation.
+AudioAnalysis verifyFinalAudio(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 // Create a fresh numbered subdirectory; never overwrite existing files.
 // On failure/cancellation, remove only the files and directory created by this call.
 std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack&,const std::filesystem::path& parent,

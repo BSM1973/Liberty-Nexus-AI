@@ -32,6 +32,7 @@ class BenchmarkGateTests(unittest.TestCase):
         self.assertEqual(TIMEOUTS["ci-context"], 2400)
         report = self.report("ci-generation")
         self.assertFalse(report_passes(report.replace("NEURAL_SPATIAL_EFFECTS_PASS", "NEURAL_SPATIAL_EFFECTS_START"), 0, "auto", "ci-generation"))
+        self.assertFalse(report_passes(report.replace("NEURAL_AUDIO_FINAL_LOCK_PASS", "NEURAL_AUDIO_FINAL_LOCK_START"), 0, "auto", "ci-generation"))
         self.assertFalse(report_passes(report + "\nBENCHMARK_TIMEOUT\n", 124, "auto", "ci-generation"))
 
     def test_wrong_workload(self):
@@ -43,4 +44,5 @@ class BenchmarkGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

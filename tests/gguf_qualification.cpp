@@ -151,6 +151,7 @@ int main(int argc,char** argv){
     auto gen=nexus::makeGgufGenerationModel(cancel,compute);
     gen->load(std::filesystem::u8path(argv[1]));
     auto score=gen->infer(nexus::generationPrompt("Original sixteen-bar C minor arrangement, 120 BPM, enriched chords, melodic rests, swung drums and tom fills. Contrast intro, verse, chorus and outro, choose strings, winds and brass layers and registers; vary expression, phrasing, dynamics and modulation; use original jazz-funk and cinematic style contrasts; compare alternate motif orders for each musical goal.","composer"),"composer");
+    gen.reset();
     std::cout<<"NEURAL_SCORE_OUTPUT\n"<<score<<"\n";
     auto plan=nexus::parseGenerationPlan(score);
     if(plan.protocolVersion!=9||!plan.arrangement||!plan.orchestration||!plan.expression||!plan.style||!plan.reasoning)throw std::runtime_error("Neural arrangement protocol mismatch");
@@ -406,6 +407,7 @@ int main(int argc,char** argv){
     auto tone=nexus::makeGgufToneModel(cancel,compute);
     tone->load(std::filesystem::u8path(argv[1]));
     const auto toneOutput=tone->infer(nexus::audioTonePrompt("Warm wide cinematic strings, controlled narrow bass, crisp funk drums; complementary original tones.",finalized.plan),"composer");
+    tone.reset();
     auto design=nexus::parseAudioToneDesign(toneOutput);
     auto designedAudio=nexus::renderDesignedAudio(finalized,design,cancel.get());
     if(designedAudio.frames!=audio.frames||designedAudio.wav==audio.wav||designedAudio.peak>.892)
@@ -418,6 +420,7 @@ int main(int argc,char** argv){
     auto instrumentModel=nexus::makeGgufInstrumentModel(cancel,compute);
     instrumentModel->load(std::filesystem::u8path(argv[1]));
     const auto instrumentOutput=instrumentModel->infer(nexus::instrumentPrompt("Original expressive instrument bodies; resonant strings, defined bass and crisp drums.",finalized.plan,design),"composer");
+    instrumentModel.reset();
     auto instruments=nexus::parseInstrumentDesign(instrumentOutput);
     if(nexus::serializeInstrumentDesign(instruments)!=instrumentOutput)throw std::runtime_error("Instrument preset roundtrip failed");
     auto instrumentAudio=nexus::renderInstrumentAudio(finalized,design,instruments,cancel.get());
@@ -437,6 +440,7 @@ int main(int argc,char** argv){
     auto mixer=nexus::makeGgufMixModel(cancel,compute);
     mixer->load(std::filesystem::u8path(argv[1]));
     const auto mixOutput=mixer->infer(nexus::mixPrompt("Balanced clear musical mix, controlled peaks and natural dynamics.",bank),"composer");
+    mixer.reset();
     const auto mixing=nexus::parseMixDesign(mixOutput);
     if(nexus::serializeMixDesign(mixing)!=mixOutput)throw std::runtime_error("MIX1 roundtrip failed");
     const auto oldFrames=bank.mix.frames;
@@ -451,6 +455,7 @@ int main(int argc,char** argv){
     auto spatialModel=nexus::makeGgufSpatialModel(cancel,compute);
     spatialModel->load(std::filesystem::u8path(argv[1]));
     const auto spatialOutput=spatialModel->infer(nexus::spatialPrompt("Natural room depth and complementary stereo space, rhythmic echoes sparingly.",finalized.plan.bpm,mixing,bank),"composer");
+    spatialModel.reset();
     const auto spatial=nexus::parseSpatialDesign(spatialOutput);
     if(nexus::serializeSpatialDesign(spatial)!=spatialOutput)throw std::runtime_error("SPACE1 roundtrip failed");
     auto spatialized=nexus::mixAndMasterSpatialMultitrack(std::move(bank),mixing,spatial,finalized.plan.bpm,cancel.get());
@@ -462,6 +467,7 @@ int main(int argc,char** argv){
     auto masterModel=nexus::makeGgufMasterModel(cancel,compute);
     masterModel->load(std::filesystem::u8path(argv[1]));
     const auto masterOutput=masterModel->infer(nexus::masterPrompt("Balanced final master, preserve transients and headroom.",spatialized,cancel.get()),"composer");
+    masterModel.reset();
     const auto masterDesign=nexus::parseMasterDesign(masterOutput);
     if(nexus::serializeMasterDesign(masterDesign)!=masterOutput)throw std::runtime_error("MASTER1 roundtrip failed");
     auto professional=nexus::masterAnalyzedMultitrack(std::move(spatialized),masterDesign,cancel.get());
@@ -469,7 +475,6 @@ int main(int argc,char** argv){
     const auto measurements=nexus::analyzeAudio(professional.mix,cancel.get());
     if(!professional.professional||professional.mix.frames!=oldFrames||!std::isfinite(measurements.lufs))throw std::runtime_error("Professional master gate failed");
     std::cout<<"NEURAL_PROFESSIONAL_MASTER_PASS; frames="<<professional.mix.frames<<" "<<nexus::analysisSummary(measurements)<<"\n"<<masterOutput<<"\n";
-    masterModel.reset();
     std::cout<<"NEURAL_AUDIO_QUALITY_START\n"<<std::flush;
     auto qualityModel=nexus::makeGgufQualityModel(cancel,compute);
     qualityModel->load(std::filesystem::u8path(argv[1]));
@@ -479,9 +484,10 @@ int main(int argc,char** argv){
     if(nexus::serializeQualityDesign(qualityDesign)!=qualityOutput)throw std::runtime_error("QUALITY1 roundtrip failed");
     auto corrected=nexus::correctAudioQuality(std::move(professional),qualityDesign,cancel.get());
     nexus::verifyGeneratedMultitrack(corrected,cancel.get());
-    const auto correctedMeasurements=nexus::analyzeAudio(corrected.mix,cancel.get());
+    const auto correctedMeasurements=nexus::verifyFinalAudio(corrected,cancel.get());
     if(!corrected.quality||!corrected.professional||!corrected.spatial||corrected.mix.frames!=oldFrames||!std::isfinite(correctedMeasurements.lufs))throw std::runtime_error("Quality correction gate failed");
     std::cout<<"NEURAL_AUDIO_QUALITY_PASS; frames="<<corrected.mix.frames<<" "<<nexus::analysisSummary(correctedMeasurements)<<" min_limiter_gain="<<corrected.limiterMinGain<<" safety_gain="<<corrected.qualityGain<<"\n"<<qualityOutput<<"\n";
+    std::cout<<"NEURAL_AUDIO_FINAL_LOCK_PASS; frames="<<corrected.mix.frames<<" stems=7 exact_pcm_sum=1 "<<nexus::analysisSummary(correctedMeasurements)<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

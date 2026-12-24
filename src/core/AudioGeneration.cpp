@@ -253,17 +253,24 @@ void verifyGeneratedAudio(const GeneratedAudio& audio,const std::atomic_bool* c)
 void verifyGeneratedMultitrack(const GeneratedMultitrack& bank,const std::atomic_bool* c){
     check(c);verifyGeneratedAudio(bank.mix,c);
     if(!std::isfinite(bank.gain)||bank.gain<=0||bank.gain>(bank.mastering?4:1))reject();
+    const double truePeak=bank.professional?truePeak4x(bank.mix,c):0;
     if(bank.professional){
         validateMaster(*bank.professional);
         if(!bank.mastering||!std::isfinite(bank.professionalGain)||bank.professionalGain<=0||bank.professionalGain>2||
-           truePeak4x(bank.mix,c)>dbGain(professionalPeaks[bank.professional->truePeak])+1e-6)reject();
+           truePeak>dbGain(professionalPeaks[bank.professional->truePeak])+1e-6)reject();
     }else if(bank.professionalGain!=1)reject();
     if(bank.quality){
         validateQuality(*bank.quality);
         if(!bank.professional||!std::isfinite(bank.qualityGain)||bank.qualityGain<=0||bank.qualityGain>1||
            !std::isfinite(bank.limiterMinGain)||bank.limiterMinGain<=0||bank.limiterMinGain>1||
-           truePeak4x(bank.mix,c)>dbGain(qualityCeilings[bank.quality->ceiling])+1e-6)reject();
+           truePeak>dbGain(qualityCeilings[bank.quality->ceiling])+1e-6)reject();
     }else if(bank.qualityGain!=1||bank.limiterMinGain!=1)reject();
+    if(bank.provenance){
+        const auto& p=*bank.provenance;
+        if(p.frames!=bank.mix.frames||p.bpm<60||p.bpm>160)reject();
+        for(auto t:p.tone)for(int v:{t.color,t.filter,t.attack,t.width})if(v<0||v>3)reject();
+        for(auto t:p.instruments)for(int v:{t.excitation,t.body,t.motion,t.release})if(v<0||v>3)reject();
+    }
     if(bank.spatial){if(!bank.mastering)reject();validateSpatial(*bank.spatial,bank.spatialBpm);}
     else if(bank.spatialBpm!=0)reject();
     if(bank.mastering){
@@ -276,6 +283,7 @@ void verifyGeneratedMultitrack(const GeneratedMultitrack& bank,const std::atomic
         if(stem.frames!=bank.mix.frames)reject();
         verifyAudio(stem,c,true);
         if(bank.mastering&&stem.peak>dbGain(ceilingsDb[bank.mastering->ceiling])+1.0/32768)reject();
+        if(bank.quality&&stem.peak>std::min(dbGain(qualityCeilings[bank.quality->ceiling]),dbGain(professionalPeaks[bank.professional->truePeak]))+1.0/32768)reject();
         if(bank.active[k]!=(stem.peak>0))reject();
     }
     const auto samples=static_cast<std::size_t>(bank.mix.frames)*2;
@@ -473,6 +481,7 @@ void processSpatial(std::vector<float>& lane,const SpatialPatch& patch,const Spa
 namespace {
 GeneratedMultitrack mixMaster(GeneratedMultitrack source,const MixDesign& design,const SpatialDesign* spatial,int bpm,const std::atomic_bool* c){
     check(c);validateMix(design);if(spatial)validateSpatial(*spatial,bpm);verifyGeneratedMultitrack(source,c);
+    if(source.mastering)reject();
     const auto frames=source.mix.frames;source.mix={};
     std::array<std::vector<float>,7> lanes;
     constexpr std::array<double,4> gainDb{-6,-3,0,3};
@@ -502,7 +511,7 @@ GeneratedMultitrack mixMaster(GeneratedMultitrack source,const MixDesign& design
         raw={};
         if(spatial)processSpatial(lane,spatial->tracks[k],*spatial,bpm,c);
     }
-    GeneratedMultitrack result;result.mastering=design;
+    GeneratedMultitrack result;result.mastering=design;result.provenance=source.provenance;
     if(spatial){result.spatial=*spatial;result.spatialBpm=bpm;}
     finishMultitrack(result,lanes,frames,c);return result;
 }
@@ -857,6 +866,7 @@ GeneratedAudio renderInstrumentAudio(const FinalizedGeneration& score,const Audi
 GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration& score,const AudioToneDesign& tone,const InstrumentDesign& instruments,const std::atomic_bool* c){
     GeneratedMultitrack out;
     (void)render(score,c,AudioSynthesisMode::advanced,&tone,&instruments,0,&out);
+    out.provenance=AudioRenderProvenance{tone,instruments,out.mix.frames,score.music.bpm};
     return out;
 }
 GeneratedMultitrack masterAnalyzedMultitrack(GeneratedMultitrack source,const MasterDesign& design,const std::atomic_bool* c){
@@ -868,7 +878,7 @@ GeneratedMultitrack masterAnalyzedMultitrack(GeneratedMultitrack source,const Ma
     const auto target=std::isfinite(a.lufs)?dbGain(professionalLufs[design.loudness]-a.lufs):1.;
     const auto cap=std::min(headroom,dbGain(ceilingsDb[source.mastering->ceiling]));
     const auto scale=std::min({2.,target,(cap-.001)/peak,(dbGain(rmsTargetsDb[source.mastering->target])-.001)/source.mix.rms,(dbGain(professionalPeaks[design.truePeak])-.001)/a.truePeak});
-    GeneratedMultitrack out;out.gain=source.gain;out.mastering=source.mastering;out.spatial=source.spatial;out.spatialBpm=source.spatialBpm;
+    GeneratedMultitrack out;out.gain=source.gain;out.mastering=source.mastering;out.spatial=source.spatial;out.spatialBpm=source.spatialBpm;out.provenance=source.provenance;
     out.professional=design;out.professionalGain=scale;
     const auto frames=source.mix.frames;source.mix={};
     startWave(out.mix,frames);for(auto& stem:out.stems)startWave(stem,frames);
@@ -954,7 +964,7 @@ GeneratedMultitrack correctAudioQuality(GeneratedMultitrack source,const Quality
     const auto measured=scanQuality(lanes,frames,c);
     const auto peak=*std::max_element(measured.blocks.begin(),measured.blocks.end());
     const auto scale=std::min({1.,(cap-.001)/std::max(peak,1e-12),(dbGain(rmsTargetsDb[source.mastering->target])-.001)/std::max(measured.rms,1e-12)});
-    GeneratedMultitrack out;out.gain=source.gain;out.mastering=source.mastering;out.spatial=source.spatial;out.spatialBpm=source.spatialBpm;
+    GeneratedMultitrack out;out.gain=source.gain;out.mastering=source.mastering;out.spatial=source.spatial;out.spatialBpm=source.spatialBpm;out.provenance=source.provenance;
     out.professional=source.professional;out.professionalGain=source.professionalGain;
     out.quality=design;out.qualityGain=scale;out.limiterMinGain=minGain;
     startWave(out.mix,frames);for(auto& stem:out.stems)startWave(stem,frames);
@@ -973,8 +983,20 @@ GeneratedMultitrack correctAudioQuality(GeneratedMultitrack source,const Quality
     finishWave(out.mix,master);for(unsigned k=0;k<7;++k){finishWave(out.stems[k],levels[k]);out.active[k]=out.stems[k].peak>0;}
     verifyGeneratedMultitrack(out,c);return out;
 }
-std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,const std::filesystem::path& parent,const std::atomic_bool* c){
+AudioAnalysis verifyFinalAudio(const GeneratedMultitrack& bank,const std::atomic_bool* c){
+    check(c);
+    if(!bank.provenance||!bank.mastering||!bank.spatial||!bank.professional||!bank.quality||
+       bank.provenance->bpm!=bank.spatialBpm)reject();
     verifyGeneratedMultitrack(bank,c);
+    auto measured=analyzeAudio(bank.mix,c);
+    if(!std::isfinite(measured.lufs)||!std::isfinite(measured.crestDb)||!std::isfinite(measured.truePeak))reject();
+    check(c);return measured;
+}
+std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,const std::filesystem::path& parent,const std::atomic_bool* c){
+    // Intermediate exports remain available to engine callers; a production
+    // QUALITY1 result with render provenance must pass the complete final gate.
+    const auto final=bank.provenance&&bank.quality;
+    if(final)(void)verifyFinalAudio(bank,c);else verifyGeneratedMultitrack(bank,c);
     if(!std::filesystem::is_directory(parent))reject();
     std::filesystem::path folder;
     for(unsigned n=1;n<=9999;++n){
@@ -1000,9 +1022,16 @@ std::filesystem::path exportMultitrackAudio(const GeneratedMultitrack& bank,cons
         write("00-Mix.wav",bank.mix.wav);
         for(std::size_t k=0;k<7;++k)write(stemNames[k],bank.stems[k].wav);
         std::ostringstream manifest;manifest.imbue(std::locale::classic());
-        manifest<<"LIBERTY NEXUS AI v0.5.8\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
+        manifest<<"LIBERTY NEXUS AI v0.5.9\nPCM16 stereo 48000 Hz\nframes="<<bank.mix.frames
                 <<"\nshared_gain="<<std::setprecision(17)<<bank.gain<<"\n";
         for(std::size_t k=0;k<7;++k)manifest<<stemNames[k]<<" active="<<bank.active[k]<<"\n";
+        if(bank.provenance){
+            const auto& p=*bank.provenance;
+            manifest<<"Render BPM="<<p.bpm<<"\nTONE1\n";
+            for(unsigned k=0;k<7;++k){if(k)manifest<<" ";auto t=p.tone[k];manifest<<t.color<<t.filter<<t.attack<<t.width;}
+            manifest<<"\nEND\n"<<serializeInstrumentDesign(p.instruments)<<"\n";
+        }
+        manifest<<"Final audio gate="<<(final?"PASS":"INTERMEDIATE")<<"\nHuman audio qualification=PENDING\n";
         if(bank.mastering)manifest<<serializeMixDesign(*bank.mastering)<<"\nMaster RMS dBFS="<<20*std::log10(bank.mix.rms)<<"\nMaster sample peak dBFS="<<20*std::log10(bank.mix.peak)<<"\n";
         if(bank.spatial)manifest<<serializeSpatialDesign(*bank.spatial)<<"\nSpatial BPM="<<bank.spatialBpm<<"\n";
         if(bank.professional)manifest<<serializeMasterDesign(*bank.professional)<<"\nProfessional shared gain="<<bank.professionalGain<<"\n"<<analysisSummary(analyzeAudio(bank.mix,c))<<"\n"<<spectralOverlapSummary(bank,c)<<"\n";

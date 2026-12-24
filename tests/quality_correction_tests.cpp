@@ -66,5 +66,38 @@ int main(){
     assert(std::filesystem::create_directory(root));struct Cleanup{std::filesystem::path p;~Cleanup(){std::error_code e;std::filesystem::remove_all(p,e);}} cleanup{root};
     const auto path=exportMultitrackAudio(limited,root);std::ifstream f(path/"manifest.txt");const std::string manifest((std::istreambuf_iterator<char>(f)),{});
     assert(manifest.find(serializeQualityDesign(lim))!=std::string::npos&&manifest.find("Limiter minimum gain=")!=std::string::npos);
+    // Full production sequence using a non-musical sine fixture; all stages
+    // must preserve render provenance, duration, and sample-exact reconstruction.
+    auto raw=bank(997,.2);raw.mastering.reset();raw.professional.reset();
+    raw.provenance=AudioRenderProvenance{AudioToneDesign{},InstrumentDesign{},raw.mix.frames,120};
+    rejects([&]{verifyFinalAudio(raw);});
+    auto mixed=mixAndMasterSpatialMultitrack(raw,MixDesign{},SpatialDesign{},120);
+    rejects([&]{mixAndMasterMultitrack(mixed,MixDesign{});});
+    rejects([&]{verifyFinalAudio(mixed);});
+    auto mastered=masterAnalyzedMultitrack(mixed,MasterDesign{});
+    rejects([&]{verifyFinalAudio(mastered);});
+    auto locked=correctAudioQuality(mastered,QualityDesign{});
+    const auto report=verifyFinalAudio(locked);assert(std::isfinite(report.lufs)&&locked.mix.frames==raw.mix.frames);
+    assert(locked.provenance&&locked.provenance->bpm==120);
+    auto tampered=locked;tampered.provenance.reset();rejects([&]{verifyFinalAudio(tampered);});
+    tampered=locked;tampered.provenance->frames++;rejects([&]{verifyFinalAudio(tampered);});
+    tampered=locked;tampered.provenance->bpm=121;rejects([&]{verifyFinalAudio(tampered);});
+    tampered=locked;tampered.provenance->tone[0].color=4;rejects([&]{verifyFinalAudio(tampered);});
+    tampered=locked;tampered.provenance->instruments[0].body=-1;rejects([&]{verifyFinalAudio(tampered);});
+    tampered=locked;tampered.spatial.reset();tampered.spatialBpm=0;rejects([&]{verifyFinalAudio(tampered);});
+    tampered=locked;tampered.mix.wav[24]^=1;rejects([&]{verifyFinalAudio(tampered);});
+    tampered=locked;tampered.stems[0].wav[45]^=1;rejects([&]{verifyFinalAudio(tampered);});
+    stopped=false;try{verifyFinalAudio(locked,&cancel);}catch(const std::runtime_error&){stopped=true;}assert(stopped);
+    auto finalPath=exportMultitrackAudio(locked,root);
+    std::ifstream finalFile(finalPath/"manifest.txt");const std::string finalManifest((std::istreambuf_iterator<char>(finalFile)),{});
+    for(auto marker:{"Final audio gate=PASS","Human audio qualification=PENDING","TONE1","INST1","MIX1","SPACE1","MASTER1","QUALITY1"})
+        assert(finalManifest.find(marker)!=std::string::npos);
+    std::ifstream finalWav(finalPath/"00-Mix.wav",std::ios::binary);
+    const std::vector<std::uint8_t> diskBytes((std::istreambuf_iterator<char>(finalWav)),{});
+    assert(diskBytes==locked.mix.wav);
+    const auto count=std::distance(std::filesystem::directory_iterator(root),std::filesystem::directory_iterator{});
+    stopped=false;try{exportMultitrackAudio(locked,root,&cancel);}catch(const std::runtime_error&){stopped=true;}assert(stopped);
+    assert(count==std::distance(std::filesystem::directory_iterator(root),std::filesystem::directory_iterator{}));
+    std::cout<<"Final lock: "<<analysisSummary(report)<<"\n";
     std::cout<<"EQ RMS ratio="<<reduced.mix.rms/input.mix.rms<<" compression RMS ratio="<<compressed.mix.rms/input.mix.rms<<" limiter min gain="<<limited.limiterMinGain<<" "<<analysisSummary(measured)<<"\n";
 }

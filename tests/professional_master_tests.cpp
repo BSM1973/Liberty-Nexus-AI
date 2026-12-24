@@ -73,6 +73,7 @@ int main(){
     for(auto invalid:{std::string("MASTER1\n40\nEND"),plan+" ",std::string("MASTER0\n00\nEND")})rejects([&]{parseMasterDesign(invalid);});
     auto out=masterAnalyzedMultitrack(bank,master);
     auto measured=analyzeAudio(out.mix);verifyGeneratedMultitrack(out);
+    assert(out.provenance&&out.provenance->frames==raw.mix.frames&&out.provenance->bpm==locked.music.bpm);
     assert(out.mix.frames==bank.mix.frames&&out.professional&&out.spatial&&out.mastering);
     assert(out.active==bank.active&&out.professionalGain>0&&out.professionalGain<=2);
     assert(measured.truePeak<=std::pow(10.,-3./20)&&measured.lufs<=-22.95);

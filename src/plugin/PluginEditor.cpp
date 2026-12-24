@@ -231,10 +231,12 @@ void NexusEditor::run(bool generate,bool audio){
         std::shared_ptr<const nexus::GeneratedMultitrack> stems;
         try{
             auto lease=nexus::sharedScheduler().acquire(0,cancelled);
-            auto model=generate?nexus::makeGgufGenerationModel(cancelled):nexus::makeGgufModel(cancelled,[safe](std::string_view partial){
-                auto copy=std::string(partial);juce::MessageManager::callAsync([safe,copy]{if(safe)safe->output_.setText(str(copy));});
-            });
-            nexus::LocalInference backend(std::move(model));backend.load(path);result=backend.execute(prompt,id);
+            { // Release the generation/inference model before loading any audio-stage model.
+                auto model=generate?nexus::makeGgufGenerationModel(cancelled):nexus::makeGgufModel(cancelled,[safe](std::string_view partial){
+                    auto copy=std::string(partial);juce::MessageManager::callAsync([safe,copy]{if(safe)safe->output_.setText(str(copy));});
+                });
+                nexus::LocalInference backend(std::move(model));backend.load(path);result=backend.execute(prompt,id);
+            }
             if(generate){
                 auto finalized=nexus::finalizeGeneration(result);
                 const auto& plan=finalized.plan;
@@ -244,35 +246,39 @@ void NexusEditor::run(bool generate,bool audio){
                     auto tone=nexus::makeGgufToneModel(cancelled);
                     tone->load(path);
                     const auto toneOutput=tone->infer(nexus::audioTonePrompt(soundGoal,plan),id);
+                    tone.reset();
                     const auto design=nexus::parseAudioToneDesign(toneOutput);
                     auto instrument=nexus::makeGgufInstrumentModel(cancelled);
                     instrument->load(path);
                     const auto instrumentOutput=instrument->infer(nexus::instrumentPrompt(soundGoal,plan,design),id);
+                    instrument.reset();
                     const auto instruments=nexus::parseInstrumentDesign(instrumentOutput);
                     auto rendered=nexus::renderMultitrackAudio(finalized,design,instruments,cancelled.get());
                     auto mixer=nexus::makeGgufMixModel(cancelled);
                     mixer->load(path);
                     const auto mixOutput=mixer->infer(nexus::mixPrompt(soundGoal,rendered),id);
+                    mixer.reset();
                     const auto mixing=nexus::parseMixDesign(mixOutput);
                     auto spatialModel=nexus::makeGgufSpatialModel(cancelled);
                     spatialModel->load(path);
                     const auto spatialOutput=spatialModel->infer(nexus::spatialPrompt(soundGoal,plan.bpm,mixing,rendered),id);
+                    spatialModel.reset();
                     const auto spatial=nexus::parseSpatialDesign(spatialOutput);
                     rendered=nexus::mixAndMasterSpatialMultitrack(std::move(rendered),mixing,spatial,plan.bpm,cancelled.get());
                     auto masterModel=nexus::makeGgufMasterModel(cancelled);
                     masterModel->load(path);
                     const auto masterOutput=masterModel->infer(nexus::masterPrompt(soundGoal,rendered,cancelled.get()),id);
-                    rendered=nexus::masterAnalyzedMultitrack(std::move(rendered),nexus::parseMasterDesign(masterOutput),cancelled.get());
                     masterModel.reset();
+                    rendered=nexus::masterAnalyzedMultitrack(std::move(rendered),nexus::parseMasterDesign(masterOutput),cancelled.get());
                     auto qualityModel=nexus::makeGgufQualityModel(cancelled);
                     qualityModel->load(path);
                     const auto qualityOutput=qualityModel->infer(nexus::qualityPrompt(soundGoal,rendered,cancelled.get()),id);
                     qualityModel.reset();
                     rendered=nexus::correctAudioQuality(std::move(rendered),nexus::parseQualityDesign(qualityOutput),cancelled.get());
-                    const auto measured=nexus::analyzeAudio(rendered.mix,cancelled.get());
+                    const auto measured=nexus::verifyFinalAudio(rendered,cancelled.get());
                     audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.mix.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
                         " s\nComposition, timbres et instruments neuronaux, synthèse locale / Neural composition, tones and instruments, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput+"\n\n"+nexus::instrumentSummary(instruments)+"\n"+instrumentOutput;
-                    audioSummary+="\n\n7 stems mixés et alignés / mixed aligned stems — gain commun / shared gain";
+                    audioSummary+="\n\nContrôle audio final réussi / Final audio gate passed\n7 stems mixés et alignés / mixed aligned stems — gain commun / shared gain";
                     audioSummary+="\n"+nexus::mixSummary(mixing)+"\n"+mixOutput+"\n"+nexus::spatialSummary(spatial)+"\n"+spatialOutput+
                         "\nPeak: "+std::to_string(20*std::log10(rendered.mix.peak))+" dBFS; RMS: "+
                         std::to_string(20*std::log10(rendered.mix.rms))+" dBFS\n"+masterOutput+"\n"+qualityOutput+"\nLimiter minimum gain: "+std::to_string(rendered.limiterMinGain)+"; safety gain: "+std::to_string(rendered.qualityGain)+"\n"+nexus::analysisSummary(measured)+"\n"+nexus::spectralOverlapSummary(rendered,cancelled.get());
