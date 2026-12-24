@@ -263,13 +263,19 @@ void NexusEditor::run(bool generate,bool audio){
                     masterModel->load(path);
                     const auto masterOutput=masterModel->infer(nexus::masterPrompt(soundGoal,rendered,cancelled.get()),id);
                     rendered=nexus::masterAnalyzedMultitrack(std::move(rendered),nexus::parseMasterDesign(masterOutput),cancelled.get());
+                    masterModel.reset();
+                    auto qualityModel=nexus::makeGgufQualityModel(cancelled);
+                    qualityModel->load(path);
+                    const auto qualityOutput=qualityModel->infer(nexus::qualityPrompt(soundGoal,rendered,cancelled.get()),id);
+                    qualityModel.reset();
+                    rendered=nexus::correctAudioQuality(std::move(rendered),nexus::parseQualityDesign(qualityOutput),cancelled.get());
                     const auto measured=nexus::analyzeAudio(rendered.mix,cancelled.get());
                     audioSummary="\n\nWAV stéréo / stereo 48 kHz PCM16 - "+std::to_string(rendered.mix.frames/static_cast<double>(nexus::audioGenerationSampleRate))+
                         " s\nComposition, timbres et instruments neuronaux, synthèse locale / Neural composition, tones and instruments, local synthesis\n"+nexus::audioToneSummary(design)+"\n"+toneOutput+"\n\n"+nexus::instrumentSummary(instruments)+"\n"+instrumentOutput;
                     audioSummary+="\n\n7 stems mixés et alignés / mixed aligned stems — gain commun / shared gain";
                     audioSummary+="\n"+nexus::mixSummary(mixing)+"\n"+mixOutput+"\n"+nexus::spatialSummary(spatial)+"\n"+spatialOutput+
                         "\nPeak: "+std::to_string(20*std::log10(rendered.mix.peak))+" dBFS; RMS: "+
-                        std::to_string(20*std::log10(rendered.mix.rms))+" dBFS\n"+masterOutput+"\n"+nexus::analysisSummary(measured)+"\n"+nexus::spectralOverlapSummary(rendered,cancelled.get());
+                        std::to_string(20*std::log10(rendered.mix.rms))+" dBFS\n"+masterOutput+"\n"+qualityOutput+"\nLimiter minimum gain: "+std::to_string(rendered.limiterMinGain)+"; safety gain: "+std::to_string(rendered.qualityGain)+"\n"+nexus::analysisSummary(measured)+"\n"+nexus::spectralOverlapSummary(rendered,cancelled.get());
                     stems=std::make_shared<const nexus::GeneratedMultitrack>(std::move(rendered));
                     wav=std::shared_ptr<const std::vector<std::uint8_t>>(stems,&stems->mix.wav);
                 }

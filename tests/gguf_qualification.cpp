@@ -469,6 +469,19 @@ int main(int argc,char** argv){
     const auto measurements=nexus::analyzeAudio(professional.mix,cancel.get());
     if(!professional.professional||professional.mix.frames!=oldFrames||!std::isfinite(measurements.lufs))throw std::runtime_error("Professional master gate failed");
     std::cout<<"NEURAL_PROFESSIONAL_MASTER_PASS; frames="<<professional.mix.frames<<" "<<nexus::analysisSummary(measurements)<<"\n"<<masterOutput<<"\n";
+    masterModel.reset();
+    std::cout<<"NEURAL_AUDIO_QUALITY_START\n"<<std::flush;
+    auto qualityModel=nexus::makeGgufQualityModel(cancel,compute);
+    qualityModel->load(std::filesystem::u8path(argv[1]));
+    const auto qualityOutput=qualityModel->infer(nexus::qualityPrompt("Preserve dynamics and reduce evidenced spectral competition.",professional,cancel.get()),"composer");
+    qualityModel.reset();
+    const auto qualityDesign=nexus::parseQualityDesign(qualityOutput);
+    if(nexus::serializeQualityDesign(qualityDesign)!=qualityOutput)throw std::runtime_error("QUALITY1 roundtrip failed");
+    auto corrected=nexus::correctAudioQuality(std::move(professional),qualityDesign,cancel.get());
+    nexus::verifyGeneratedMultitrack(corrected,cancel.get());
+    const auto correctedMeasurements=nexus::analyzeAudio(corrected.mix,cancel.get());
+    if(!corrected.quality||!corrected.professional||!corrected.spatial||corrected.mix.frames!=oldFrames||!std::isfinite(correctedMeasurements.lufs))throw std::runtime_error("Quality correction gate failed");
+    std::cout<<"NEURAL_AUDIO_QUALITY_PASS; frames="<<corrected.mix.frames<<" "<<nexus::analysisSummary(correctedMeasurements)<<" min_limiter_gain="<<corrected.limiterMinGain<<" safety_gain="<<corrected.qualityGain<<"\n"<<qualityOutput<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

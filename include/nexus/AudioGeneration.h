@@ -66,6 +66,11 @@ MasterDesign parseMasterDesign(std::string_view);
 std::string serializeMasterDesign(const MasterDesign&);
 AudioAnalysis analyzeAudio(const GeneratedAudio&,const std::atomic_bool* cancelled=nullptr);
 std::string analysisSummary(const AudioAnalysis&);
+struct QualityPatch {int low=0,mid=0,high=0,compression=0;};
+struct QualityDesign {std::array<QualityPatch,7> tracks{};int ceiling=3,release=1;};
+std::string_view qualityGrammar() noexcept;
+QualityDesign parseQualityDesign(std::string_view);
+std::string serializeQualityDesign(const QualityDesign&);
 struct GeneratedMultitrack {
     GeneratedAudio mix;
     std::array<GeneratedAudio,7> stems;
@@ -76,6 +81,8 @@ struct GeneratedMultitrack {
     int spatialBpm=0;
     std::optional<MasterDesign> professional;
     double professionalGain=1;
+    std::optional<QualityDesign> quality;
+    double qualityGain=1, limiterMinGain=1;
 };
 GeneratedMultitrack renderMultitrackAudio(const FinalizedGeneration&,const AudioToneDesign&,
                                           const InstrumentDesign&,const std::atomic_bool* cancelled=nullptr);
@@ -88,6 +95,8 @@ GeneratedMultitrack mixAndMasterSpatialMultitrack(GeneratedMultitrack source,con
 std::string spectralOverlapSummary(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 std::string masterPrompt(std::string_view request,const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 GeneratedMultitrack masterAnalyzedMultitrack(GeneratedMultitrack source,const MasterDesign&,const std::atomic_bool* cancelled=nullptr);
+std::string qualityPrompt(std::string_view request,const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
+GeneratedMultitrack correctAudioQuality(GeneratedMultitrack source,const QualityDesign&,const std::atomic_bool* cancelled=nullptr);
 void verifyGeneratedMultitrack(const GeneratedMultitrack&,const std::atomic_bool* cancelled=nullptr);
 // Create a fresh numbered subdirectory; never overwrite existing files.
 // On failure/cancellation, remove only the files and directory created by this call.
