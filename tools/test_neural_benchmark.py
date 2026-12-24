@@ -28,12 +28,19 @@ class BenchmarkGateTests(unittest.TestCase):
 
     def test_spatial_generation_budget_and_gate(self):
         self.assertEqual(TIMEOUTS["ci-generation"], 7200)
-        self.assertEqual(TIMEOUTS["ci-short"], 2400)
+        self.assertEqual(TIMEOUTS["ci-short"], 3600)
         self.assertEqual(TIMEOUTS["ci-context"], 2400)
         report = self.report("ci-generation")
         self.assertFalse(report_passes(report.replace("NEURAL_SPATIAL_EFFECTS_PASS", "NEURAL_SPATIAL_EFFECTS_START"), 0, "auto", "ci-generation"))
         self.assertFalse(report_passes(report.replace("NEURAL_AUDIO_FINAL_LOCK_PASS", "NEURAL_AUDIO_FINAL_LOCK_START"), 0, "auto", "ci-generation"))
         self.assertFalse(report_passes(report + "\nBENCHMARK_TIMEOUT\n", 124, "auto", "ci-generation"))
+
+    def test_cpu_final_lock_remains_required(self):
+        report = self.report("ci-short").replace("offloaded 29/29", "offloaded 0/29")
+        self.assertTrue(report_passes(report, 0, "cpu", "ci-short"))
+        for marker in ("NEURAL_AUDIO_QUALITY_PASS", "NEURAL_AUDIO_FINAL_LOCK_PASS"):
+            self.assertFalse(report_passes(report.replace(marker, ""), 0, "cpu", "ci-short"))
+        self.assertFalse(report_passes(report + "\nBENCHMARK_TIMEOUT\n", 124, "cpu", "ci-short"))
 
     def test_wrong_workload(self):
         self.assertFalse(report_passes(self.report("ci-context"), 0, "auto", "ci-short"))
