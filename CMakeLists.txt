@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyNexusAI VERSION 0.5.9 LANGUAGES C CXX)
+project(LibertyNexusAI VERSION 0.6.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NEXUS_BUILD_TESTS "Build engine tests" ON)
@@ -15,6 +15,7 @@ add_library(nexus_core STATIC
     src/core/MusicalReasoning.cpp
     src/core/MusicalGeneration.cpp
     src/core/AudioGeneration.cpp
+    src/core/AudioUnderstanding.cpp
     src/core/MusicalIntelligence.cpp
     src/core/AgentRegistry.cpp
     src/core/NeuralCoordinator.cpp
@@ -314,6 +315,14 @@ if(NEXUS_BUILD_TESTS)
         target_compile_options(nexus_quality_correction_tests PRIVATE -UNDEBUG)
     endif()
     add_test(NAME nexus_quality_correction_tests COMMAND nexus_quality_correction_tests)
+    add_executable(nexus_audio_understanding_tests tests/audio_understanding_tests.cpp)
+    target_link_libraries(nexus_audio_understanding_tests PRIVATE nexus_core)
+    if(MSVC)
+        target_compile_options(nexus_audio_understanding_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(nexus_audio_understanding_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME nexus_audio_understanding_tests COMMAND nexus_audio_understanding_tests)
 endif()
 if(NEXUS_BUILD_PLUGIN)
     include(FetchContent)

@@ -21,9 +21,10 @@ private:
     void exportMidi();
     void exportAudio();
     void exportStems();
+    void understandAudio();
     juce::ComboBox language_, agents_, models_;
     juce::Label title_, subtitle_, state_, details_, midiDetails_;
-    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_;
+    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_, audioUnderstand_;
     juce::TextEditor instruction_, output_;
     std::optional<nexus::MusicalContext> musicalContext_;
     juce::String midiName_;
@@ -36,3 +37,4 @@ private:
     std::shared_ptr<std::atomic_bool> cancelled_;
     bool busy_=false;
 };
+

@@ -1,0 +1,69 @@
+#include "nexus/AudioUnderstanding.h"
+#include <algorithm>
+#include <cassert>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+using namespace nexus;
+namespace {
+template<class F> void rejects(F f){bool bad=false;try{f();}catch(const std::invalid_argument&){bad=true;}assert(bad);}
+void put(std::vector<std::uint8_t>& b,unsigned v,unsigned n){while(n--){b.push_back(static_cast<std::uint8_t>(v));v>>=8;}}
+void tag(std::vector<std::uint8_t>& b,std::string_view s){b.insert(b.end(),s.begin(),s.end());}
+template<class F> std::vector<std::uint8_t> wav(unsigned rate,unsigned frames,unsigned channels,unsigned bits,unsigned format,F f){
+    std::vector<std::uint8_t> b;const auto align=channels*bits/8,len=frames*align;
+    tag(b,"RIFF");put(b,36+len+(len%2),4);tag(b,"WAVEfmt ");put(b,16,4);put(b,format,2);
+    put(b,channels,2);put(b,rate,4);put(b,rate*align,4);put(b,align,2);put(b,bits,2);tag(b,"data");put(b,len,4);
+    for(unsigned i=0;i<frames;++i)for(unsigned ch=0;ch<channels;++ch){
+        const auto v=f(i,ch);
+        const auto sample=format==3?std::bit_cast<std::uint32_t>(static_cast<float>(v)):
+            static_cast<std::uint32_t>(static_cast<std::int64_t>(std::llround(v*std::ldexp(1.,bits-1))));
+        put(b,sample,bits/8);
+    }
+    if(len%2)b.push_back(0);
+    return b;
+}
+}
+int main(){
+    constexpr unsigned rate=48000;
+    auto tone=wav(rate,rate,2,16,1,[](unsigned i,unsigned){return .5*std::sin(2*3.141592653589793*997*i/rate);});
+    const auto a=understandWav(tone);
+    assert(a.frames==rate&&a.sampleRate==rate&&a.channels==2&&a.bits==16);
+    assert(std::abs(a.peak-.5)<.0001&&std::abs(a.rms-.5/std::sqrt(2.))<.0001);
+    assert(std::abs(a.crestDb-3.0103)<.01&&a.stereoCorrelation>.999&&a.sideFraction<1e-10);
+    assert(a.bands[2]+a.bands[3]>.95&&!a.tempoBpm&&a.clippedSamples==0);
+    auto opposite=wav(44100,44100,2,24,1,[](unsigned i,unsigned ch){return (ch?-1:1)*.25*std::sin(2*3.141592653589793*80*i/44100);});
+    auto b=understandWav(opposite);assert(b.stereoCorrelation<-.999&&b.sideFraction>.999&&b.bands[0]>.9);
+    auto silence=understandWav(wav(44100,44100,1,32,1,[](unsigned,unsigned){return 0.;}));
+    assert(silence.peak==0&&silence.rms==0&&!silence.tempoBpm&&silence.transients.empty());
+    auto clicks=wav(rate,rate*6,1,16,1,[](unsigned i,unsigned){return i%24000<480?.5:0.;});
+    const auto pulse=understandWav(clicks);assert(pulse.tempoBpm&&std::abs(*pulse.tempoBpm-120)<.01&&pulse.tempoConfidence>.99);
+    auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
+    assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
+    for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){
+        auto bad=wav(rate,1024,1,32,3,[&](unsigned,unsigned){return invalid;});
+        rejects([&]{understandWav(bad);});
+    }
+    auto bad=tone;bad[4]^=1;rejects([&]{understandWav(bad);});
+    bad=tone;bad[22]=3;rejects([&]{understandWav(bad);});
+    bad=tone;bad[40]^=1;rejects([&]{understandWav(bad);});
+    bad=tone;bad.pop_back();rejects([&]{understandWav(bad);});
+    // Unknown odd-length RIFF chunks with mandatory padding.
+    auto padded=tone;const std::vector<std::uint8_t> chunk{'J','U','N','K',1,0,0,0,42,0};
+    padded.insert(padded.begin()+36,chunk.begin(),chunk.end());
+    auto size=unsigned(padded.size()-8);for(unsigned i=0;i<4;++i)padded[4+i]=static_cast<std::uint8_t>(size>>(8*i));
+    assert(understandWav(padded).rms==a.rms);
+    const auto path=std::filesystem::temp_directory_path()/("nexus-understanding-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".wav");
+    struct Cleanup{std::filesystem::path p;~Cleanup(){std::error_code e;std::filesystem::remove(p,e);}} cleanup{path};
+    {std::ofstream f(path,std::ios::binary);f.write(reinterpret_cast<const char*>(tone.data()),tone.size());assert(f.good());}
+    assert(understandWavFile(path).rms==a.rms);
+    std::ifstream in(path,std::ios::binary);const std::vector<std::uint8_t> actual((std::istreambuf_iterator<char>(in)),{});assert(actual==tone);
+    std::atomic_bool cancel{true};bool stopped=false;try{understandWavFile(path,&cancel);}catch(const std::runtime_error&){stopped=true;}assert(stopped);
+    assert(audioUnderstandingPrompt(a,"Mix",true).find("Réponds en français")!=std::string::npos);
+    assert(audioUnderstandingPrompt(pulse,"Mix",false).find("120.00")!=std::string::npos);
+    rejects([&]{audioUnderstandingPrompt(a,std::string(1001,'x'));});
+    std::cout<<audioUnderstandingSummary(a,false)<<"\n"<<audioUnderstandingSummary(pulse,false)<<"\n";
+}

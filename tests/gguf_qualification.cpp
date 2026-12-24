@@ -7,6 +7,7 @@
 #include "nexus/GgufModel.h"
 #include "nexus/MusicalGeneration.h"
 #include "nexus/AudioGeneration.h"
+#include "nexus/AudioUnderstanding.h"
 #include <chrono>
 #include <iostream>
 #include <filesystem>
@@ -488,6 +489,17 @@ int main(int argc,char** argv){
     if(!corrected.quality||!corrected.professional||!corrected.spatial||corrected.mix.frames!=oldFrames||!std::isfinite(correctedMeasurements.lufs))throw std::runtime_error("Quality correction gate failed");
     std::cout<<"NEURAL_AUDIO_QUALITY_PASS; frames="<<corrected.mix.frames<<" "<<nexus::analysisSummary(correctedMeasurements)<<" min_limiter_gain="<<corrected.limiterMinGain<<" safety_gain="<<corrected.qualityGain<<"\n"<<qualityOutput<<"\n";
     std::cout<<"NEURAL_AUDIO_FINAL_LOCK_PASS; frames="<<corrected.mix.frames<<" stems=7 exact_pcm_sum=1 "<<nexus::analysisSummary(correctedMeasurements)<<"\n";
+    const auto understood=nexus::understandWav(corrected.mix.wav,cancel.get());
+    if(understood.frames!=corrected.mix.frames||understood.sampleRate!=48000||
+        std::abs(understood.rms-corrected.mix.rms)>1e-10||understood.channels!=2)
+        throw std::runtime_error("Audio understanding measurement mismatch");
+    std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
+    auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
+    understandingModel->load(std::filesystem::u8path(argv[1]));
+    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain the observed levels, without inventing features.",false),"mix");
+    understandingModel.reset();
+    if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
+    std::cout<<"NEURAL_AUDIO_UNDERSTANDING_PASS; frames="<<understood.frames<<" rms="<<understood.rms<<"\n"<<nexus::audioUnderstandingSummary(understood,false)<<"\n"<<interpretation<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
