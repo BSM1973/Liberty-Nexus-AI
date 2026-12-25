@@ -44,6 +44,17 @@ struct RhythmicDetail {
     std::optional<double> medianIntervalMs, intervalMadMs, alternatingRatio;
     std::vector<PulseCandidate> pulses;
 };
+struct AudioTonalCandidate {
+    unsigned pitchClass=0; // 0=C, 1=C#, ... 11=B
+    bool minor=false;
+    double score=0, margin=0;
+};
+struct TonalDetail {
+    unsigned sampledWindows=0, tonalWindows=0, fundamentalWindows=0;
+    std::array<double,12> pitchClassEnergy{};
+    std::optional<double> stableFundamentalHz, stableFundamentalCents;
+    std::optional<AudioTonalCandidate> keyCandidate;
+};
 struct AudioUnderstanding {
     unsigned sampleRate=0, channels=0, bits=0;
     std::uint64_t frames=0, clippedSamples=0;
@@ -52,6 +63,7 @@ struct AudioUnderstanding {
     SpectralDetail spectral;
     DynamicDetail dynamics;
     RhythmicDetail rhythmic;
+    TonalDetail tonal;
     std::vector<double> transients;
     std::optional<double> tempoBpm;
     double tempoConfidence=0;
@@ -59,6 +71,7 @@ struct AudioUnderstanding {
 // Local RIFF/WAVE PCM16/24/32 or IEEE float32, mono/stereo only; never writes input.
 AudioUnderstanding understandWav(std::span<const std::uint8_t>,const std::atomic_bool* cancelled=nullptr);
 AudioUnderstanding understandWavFile(const std::filesystem::path&,const std::atomic_bool* cancelled=nullptr);
+std::string tonalUnderstandingSummary(const TonalDetail&,bool french=true);
 std::string rhythmicUnderstandingSummary(const RhythmicDetail&,bool french=true);
 std::string dynamicUnderstandingSummary(const DynamicDetail&,bool french=true);
 std::string spectralUnderstandingSummary(const SpectralDetail&,bool french=true);

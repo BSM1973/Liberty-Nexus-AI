@@ -518,16 +518,30 @@ int main(int argc,char** argv){
            !std::isfinite(p.phaseSeconds)||p.phaseSeconds<0||p.phaseSeconds>=60./p.bpm+1e-10||
            !std::isfinite(p.medianErrorMs)||p.medianErrorMs<0)
             throw std::runtime_error("Rhythmic pulse candidate outside bounds");
+    const auto& tonal=understood.tonal;
+    double chromaTotal=0;
+    for(double x:tonal.pitchClassEnergy){if(!std::isfinite(x)||x<0||x>1+1e-10)throw std::runtime_error("Pitch class outside bounds");chromaTotal+=x;}
+    if(!tonal.sampledWindows||tonal.tonalWindows>tonal.sampledWindows||tonal.fundamentalWindows>tonal.sampledWindows||tonal.sampledWindows>192||
+       std::abs(chromaTotal-(tonal.tonalWindows?1.:0.))>1e-8||
+       tonal.stableFundamentalHz.has_value()!=tonal.stableFundamentalCents.has_value())
+        throw std::runtime_error("Tonal measurement mismatch");
+    if(tonal.stableFundamentalHz&&(!std::isfinite(*tonal.stableFundamentalHz)||*tonal.stableFundamentalHz<50||*tonal.stableFundamentalHz>1800||
+       !std::isfinite(*tonal.stableFundamentalCents)||std::abs(*tonal.stableFundamentalCents)>50))
+        throw std::runtime_error("Fundamental candidate outside bounds");
+    if(tonal.keyCandidate&&(tonal.keyCandidate->pitchClass>=12||!std::isfinite(tonal.keyCandidate->score)||tonal.keyCandidate->score<.55||
+       !std::isfinite(tonal.keyCandidate->margin)||tonal.keyCandidate->margin<.065))
+        throw std::runtime_error("Tonal candidate outside bounds");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
-    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral, dynamic and rhythmic features without inventing features.",false),"mix");
+    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral, dynamic, rhythmic and tonal evidence without inventing features.",false),"mix");
     understandingModel.reset();
     if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_PASS; frames="<<understood.frames<<" rms="<<understood.rms<<"\n"<<nexus::audioUnderstandingSummary(understood,false)<<"\n"<<interpretation<<"\n";
     std::cout<<"NEURAL_SPECTRAL_INTELLIGENCE_PASS; bands=31 fft="<<spectral.fftSize<<" spectral_sum="<<bandTotal<<" peaks="<<spectral.peaks.size()<<"\n";
     std::cout<<"NEURAL_TRANSIENT_DYNAMIC_PASS; windows="<<dynamics.windows<<" active="<<dynamics.activeWindows<<" range_db="<<dynamics.rangeDb<<" candidates="<<dynamics.onsetCandidates<<" complete_envelopes="<<dynamics.completeEvents<<"\n";
     std::cout<<"NEURAL_RHYTHMIC_AUDIO_INTELLIGENCE_PASS; onsets="<<rhythmic.onsetSeconds.size()<<" candidates="<<rhythmic.pulses.size()<<" density="<<rhythmic.eventsPerSecond<<"\n";
+    std::cout<<"NEURAL_PITCH_TONAL_AUDIO_PASS; analyzed="<<tonal.sampledWindows<<" tonal="<<tonal.tonalWindows<<" fundamental="<<tonal.fundamentalWindows<<" chroma_sum="<<chromaTotal<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

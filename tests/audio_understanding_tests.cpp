@@ -121,6 +121,54 @@ int main(){
     assert(audioUnderstandingPrompt(pulse,"Mix",false).find("Pulse candidate 120.00 BPM")!=std::string::npos);
     assert(rhythmicUnderstandingSummary(irregular.rhythmic,false).find("Pulse undetermined")!=std::string::npos);
     std::cout<<rhythmicUnderstandingSummary(rhythm,false)<<"\n"<<rhythmicUnderstandingSummary(alternating.rhythmic,false)<<"\n";
+    // Aggregate pitch analysis on isolated laboratory tones, not a transcription.
+    auto tuned=understandWav(wav(rate,rate,1,16,1,[](unsigned i,unsigned){
+        return .4*std::sin(2*3.141592653589793*445*i/rate);
+    }));
+    const auto& pitch=tuned.tonal;
+    assert(pitch.tonalWindows>=3&&pitch.fundamentalWindows==pitch.sampledWindows);
+    assert(pitch.stableFundamentalHz&&std::abs(*pitch.stableFundamentalHz-445)<.35);
+    assert(pitch.stableFundamentalCents&&std::abs(*pitch.stableFundamentalCents-1200*std::log2(445./440))<1.5);
+    assert(pitch.pitchClassEnergy[9]>.99&&!pitch.keyCandidate);
+    assert(!noise.tonal.stableFundamentalHz&&!noise.tonal.keyCandidate&&!silence.tonal.keyCandidate);
+    assert(silence.tonal.sampledWindows==0&&tiny.tonal.sampledWindows==0);
+    auto harmonic=understandWav(wav(44100,44100*2,2,24,1,[](unsigned i,unsigned ch){
+        const double t=2*3.141592653589793*110*i/44100;
+        return (ch?-1:1)*(.18*std::sin(t)+.24*std::sin(2*t)+.12*std::sin(3*t));
+    }));
+    assert(harmonic.tonal.stableFundamentalHz&&std::abs(*harmonic.tonal.stableFundamentalHz-110)<.4);
+    assert(!harmonic.tonal.keyCandidate);
+    const auto toneForMidi=[](int note){return 440*std::pow(2.,(note-69)/12.);};
+    auto triad=understandWav(wav(rate,rate,1,16,1,[&](unsigned i,unsigned){
+        const double t=2*3.141592653589793*i/rate;
+        return .2*(std::sin(t*toneForMidi(60))+std::sin(t*toneForMidi(64))+std::sin(t*toneForMidi(67)));
+    }));
+    assert(!triad.tonal.stableFundamentalHz&&!triad.tonal.keyCandidate);
+    assert(triad.tonal.pitchClassEnergy[0]>.25&&triad.tonal.pitchClassEnergy[4]>.25&&triad.tonal.pitchClassEnergy[7]>.25);
+    // Stationary multisine calibration of the pitch-class scoring profile.
+    constexpr std::array<int,7> calibrationNotes{60,64,67,74,77,81,83};
+    constexpr std::array<double,7> calibrationAmps{.22,.16,.18,.10,.10,.10,.10};
+    auto calibration=understandWav(wav(rate,rate,1,16,1,[&](unsigned i,unsigned){
+        double x=0;const double t=2*3.141592653589793*i/rate;
+        for(unsigned j=0;j<calibrationNotes.size();++j)x+=calibrationAmps[j]*std::sin(t*toneForMidi(calibrationNotes[j]));
+        return x;
+    }));
+    std::cout<<tonalUnderstandingSummary(pitch,false)<<"\n"<<tonalUnderstandingSummary(calibration.tonal,false)<<"\n";
+    assert(calibration.tonal.keyCandidate&&calibration.tonal.keyCandidate->pitchClass==0&&!calibration.tonal.keyCandidate->minor);
+    assert(std::abs(std::accumulate(calibration.tonal.pitchClassEnergy.begin(),calibration.tonal.pitchClassEnergy.end(),0.)-1)<1e-10);
+    constexpr std::array<int,7> minorCalibration{57,60,64,71,74,77,79};
+    auto minorProfile=understandWav(wav(rate,rate,1,16,1,[&](unsigned i,unsigned){
+        double x=0;const double t=2*3.141592653589793*i/rate;
+        for(unsigned j=0;j<minorCalibration.size();++j)x+=calibrationAmps[j]*std::sin(t*toneForMidi(minorCalibration[j]));
+        return x;
+    }));
+    assert(minorProfile.tonal.keyCandidate&&minorProfile.tonal.keyCandidate->pitchClass==9&&minorProfile.tonal.keyCandidate->minor);
+    auto between=understandWav(wav(rate,rate,1,16,1,[](unsigned i,unsigned){
+        return .4*std::sin(2*3.141592653589793*452*i/rate);
+    }));
+    assert(between.tonal.stableFundamentalHz&&between.tonal.tonalWindows==0&&!between.tonal.keyCandidate);
+    assert(audioUnderstandingPrompt(tuned,"Mix",false).find("Stable fundamental candidate")!=std::string::npos);
+    assert(tonalUnderstandingSummary(triad.tonal,false).find("Key undetermined")!=std::string::npos);
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
     assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
     for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){
