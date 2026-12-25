@@ -204,6 +204,46 @@ int main(){
     assert(audioUnderstandingSummary(pluck,false).find("MFCC c1-c12")!=std::string::npos);
     assert(audioUnderstandingPrompt(pluck,"Mix",false).find("possible plucked/struck harmonic source")!=std::string::npos);
     assert(audioUnderstandingPrompt(pluck,"Mix",false).find("MFCC c1-c12")==std::string::npos);
+    // Actual DSP decomposition: isolated nonmusical sinus and impulse.
+    auto separated=separateWav(tone);
+    assert(separated.frames==rate&&separated.channels==2&&separated.sampleRate==rate&&separated.fftSize==2048);
+    assert(separated.rms[0]>.90*separated.inputRms&&separated.rms[1]<.15*separated.inputRms);
+    assert(separated.maxReconstructionError<1e-7);
+    auto impulse=wav(rate,rate,1,16,1,[](unsigned i,unsigned){return i==rate/2?.8:0.;});
+    const auto impulsive=separateWav(impulse);
+    assert(impulsive.rms[1]>.95*impulsive.inputRms&&impulsive.rms[0]<.05*impulsive.inputRms);
+    auto mixture=wav(rate,rate,2,32,3,[](unsigned i,unsigned ch){
+        return (ch?-1:1)*(.15*std::sin(2*3.141592653589793*997*i/rate)+(i==rate/2?.6:0.));
+    });
+    auto mixSeparation=separateWav(mixture);
+    auto floatAt=[](const std::vector<std::uint8_t>& b,std::size_t offset){
+        std::uint32_t x=0;for(unsigned k=0;k<4;++k)x|=std::uint32_t(b[offset+k])<<(8*k);
+        return std::bit_cast<float>(x);
+    };
+    for(const auto& b:mixSeparation.wav)assert(b.size()==58+rate*8&&understandWav(b).frames==rate);
+    for(std::size_t i=0;i<rate*2;++i){
+        double sum=0;for(const auto& b:mixSeparation.wav)sum+=floatAt(b,58+4*i);
+        assert(std::abs(sum-floatAt(mixture,44+4*i))<1e-7);
+        if(i%2==0)for(const auto& b:mixSeparation.wav)assert(std::abs(floatAt(b,58+4*i)+floatAt(b,58+4*(i+1)))<1e-7);
+    }
+    const auto silentSeparation=separateWav(wav(8000,80,1,16,1,[](unsigned,unsigned){return 0.;}));
+    assert(silentSeparation.maxReconstructionError==0&&silentSeparation.rms[0]==0&&silentSeparation.rms[1]==0&&silentSeparation.rms[2]==0);
+    rejects([&]{separateWav(wav(8000,8000*31,1,16,1,[](unsigned,unsigned){return 0.;}));});
+    std::atomic_bool canceledSeparation{true};bool separationStopped=false;
+    try{separateWav(tone,&canceledSeparation);}catch(const std::runtime_error&){separationStopped=true;}
+    assert(separationStopped);
+    const auto sepParent=std::filesystem::temp_directory_path()/("nexus-separation-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    assert(std::filesystem::create_directory(sepParent));
+    struct SepCleanup{std::filesystem::path p;~SepCleanup(){std::error_code e;std::filesystem::remove_all(p,e);}} sepCleanup{sepParent};
+    const auto inputPath=sepParent/"input.wav";
+    {std::ofstream f(inputPath,std::ios::binary);f.write(reinterpret_cast<const char*>(mixture.data()),mixture.size());assert(f.good());}
+    assert(separateWavFile(inputPath).wav==mixSeparation.wav);
+    const auto folder=exportSeparatedAudio(mixSeparation,sepParent);
+    const auto folder2=exportSeparatedAudio(mixSeparation,sepParent);
+    assert(folder!=folder2&&std::filesystem::is_regular_file(folder/"03-Residual.wav")&&std::filesystem::is_regular_file(folder/"manifest.txt"));
+    std::ifstream originalFile(inputPath,std::ios::binary);const std::vector<std::uint8_t> untouched((std::istreambuf_iterator<char>(originalFile)),{});assert(untouched==mixture);
+    assert(sourceSeparationPrompt(mixSeparation,false).find("not neural vocal/bass/drum")!=std::string::npos);
+    std::cout<<sourceSeparationSummary(separated,false)<<"\n"<<sourceSeparationSummary(impulsive,false)<<"\n"<<sourceSeparationSummary(mixSeparation,false)<<"\n";
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
     assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
     for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){

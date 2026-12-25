@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <complex>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -560,6 +561,156 @@ AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std
     for(std::size_t p=0;p<bytes.size();){check(c);const auto n=std::min<std::size_t>(65536,bytes.size()-p);if(!in.read(reinterpret_cast<char*>(bytes.data()+p),static_cast<std::streamsize>(n)))reject();p+=n;}
     if(in.peek()!=std::char_traits<char>::eof())reject();
     return understandWav(bytes,c);
+}
+namespace {
+using Complex=std::complex<double>;
+void separationFft(std::vector<Complex>& x,bool inverse){
+    const auto n=x.size();
+    for(std::size_t k=1,j=0;k<n;++k){auto bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(k<j)std::swap(x[k],x[j]);}
+    for(std::size_t len=2;len<=n;len*=2){
+        const auto step=std::polar(1.,(inverse?2.:-2.)*pi/len);
+        for(std::size_t k=0;k<n;k+=len){
+            Complex z=1;for(std::size_t j=0;j<len/2;++j){const auto p=x[k+j],q=x[k+j+len/2]*z;x[k+j]=p+q;x[k+j+len/2]=p-q;z*=step;}
+        }
+    }
+    if(inverse)for(auto& v:x)v/=double(n);
+}
+void appendLE(std::vector<std::uint8_t>& b,std::uint32_t x,unsigned n){
+    while(n--){b.push_back(static_cast<std::uint8_t>(x));x>>=8;}
+}
+std::vector<std::uint8_t> floatWavHeader(unsigned rate,unsigned channels,std::size_t samples){
+    std::vector<std::uint8_t> b;b.reserve(58+4*samples);
+    auto text=[&](std::string_view s){b.insert(b.end(),s.begin(),s.end());};
+    text("RIFF");appendLE(b,50+4*samples,4);text("WAVEfmt ");appendLE(b,18,4);
+    appendLE(b,3,2);appendLE(b,channels,2);appendLE(b,rate,4);appendLE(b,rate*channels*4,4);
+    appendLE(b,channels*4,2);appendLE(b,32,2);appendLE(b,0,2);text("fact");appendLE(b,4,4);appendLE(b,samples/channels,4);text("data");appendLE(b,4*samples,4);return b;
+}
+struct SeparationFrame {
+    std::array<std::vector<Complex>,2> fft;
+    std::vector<double> magnitude;
+};
+}
+AudioSeparationResult separateWav(std::span<const std::uint8_t> bytes,const std::atomic_bool* c){
+    const auto w=parse(bytes,c);
+    const auto samples=w.frames*w.channels;
+    if(w.frames>std::uint64_t(w.rate)*audioSeparationMaxSeconds||samples>audioSeparationMaxSamples)
+        throw std::invalid_argument("Séparation limitée à 30 s et 6 M échantillons / Separation limited to 30 s and 6 M samples.");
+    unsigned n=512;while(n<8192&&double(n)/w.rate<.035)n*=2;
+    const unsigned hop=n/4,half=n/2;
+    std::vector<double> window(n);
+    for(unsigned k=0;k<n;++k)window[k]=.5-.5*std::cos(2*pi*k/n);
+    std::vector<double> norm(w.frames),harmonic(samples),percussive(samples);
+    std::deque<SeparationFrame> queue;
+    const auto last=static_cast<std::int64_t>((w.frames+hop-1)/hop);
+    // Nine time frames, seventeen frequency bins; zero padding at both ends.
+    // Common stereo masks preserve spatial relationships; only nine FFTs resident.
+    for(std::int64_t j=-4;j<=last+4;++j){
+        check(c);SeparationFrame f;f.magnitude.assign(half+1,0.);
+        const auto start=j*hop-static_cast<std::int64_t>(half);
+        for(unsigned ch=0;ch<w.channels;++ch){
+            auto& fft=f.fft[ch];fft.resize(n);
+            for(unsigned k=0;k<n;++k){
+                const auto at=start+k;
+                if(at>=0&&at<static_cast<std::int64_t>(w.frames))fft[k]=w.sample(static_cast<std::size_t>(at),ch)*window[k];
+            }
+            separationFft(fft,false);
+            for(unsigned k=0;k<=half;++k)f.magnitude[k]+=std::norm(fft[k]);
+        }
+        for(auto& x:f.magnitude)x=std::sqrt(x);
+        queue.push_back(std::move(f));
+        if(queue.size()<9)continue;
+        const auto center=j-4;
+        const auto offset=center*hop-static_cast<std::int64_t>(half);
+        const auto& original=queue[4];
+        std::vector<double> hmask(half+1),pmask(half+1);
+        for(unsigned k=0;k<=half;++k){
+            std::array<double,9> temporal{};for(unsigned t=0;t<9;++t)temporal[t]=queue[t].magnitude[k];
+            std::nth_element(temporal.begin(),temporal.begin()+4,temporal.end());
+            std::array<double,17> frequency{};
+            for(int t=-8;t<=8;++t)frequency[t+8]=original.magnitude[static_cast<std::size_t>(std::clamp(int(k)+t,0,int(half)))];
+            std::nth_element(frequency.begin(),frequency.begin()+8,frequency.end());
+            const double h=temporal[4]*temporal[4],p=frequency[8]*frequency[8];
+            if(h+p>1e-30){hmask[k]=h/(h+4*p);pmask[k]=p/(p+4*h);}
+        }
+        for(unsigned k=0;k<n;++k){
+            const auto at=offset+k;if(at>=0&&at<static_cast<std::int64_t>(w.frames))norm[static_cast<std::size_t>(at)]+=window[k]*window[k];
+        }
+        for(unsigned ch=0;ch<w.channels;++ch){
+            std::vector<Complex> h(n),p(n);
+            for(unsigned k=0;k<n;++k){const auto bin=std::min(k,n-k);h[k]=original.fft[ch][k]*hmask[bin];p[k]=original.fft[ch][k]*pmask[bin];}
+            separationFft(h,true);separationFft(p,true);
+            for(unsigned k=0;k<n;++k){
+                const auto at=offset+k;if(at<0||at>=static_cast<std::int64_t>(w.frames))continue;
+                const auto index=static_cast<std::size_t>(at)*w.channels+ch;
+                harmonic[index]+=h[k].real()*window[k];percussive[index]+=p[k].real()*window[k];
+            }
+        }
+        queue.pop_front();
+    }
+    AudioSeparationResult out;out.sampleRate=w.rate;out.channels=w.channels;out.frames=w.frames;out.fftSize=n;
+    for(auto& b:out.wav)b=floatWavHeader(w.rate,w.channels,samples);
+    for(std::size_t i=0;i<samples;++i){
+        if((i&4095u)==0)check(c);
+        const auto original=w.sample(i/w.channels,i%w.channels);
+        const auto weight=norm[i/w.channels];
+        if(weight<1e-10)throw std::runtime_error("Invalid overlap-add normalization");
+        const auto h=static_cast<float>(harmonic[i]/weight),p=static_cast<float>(percussive[i]/weight);
+        const auto r=static_cast<float>(original-double(h)-double(p));
+        const std::array<float,3> v{h,p,r};
+        for(unsigned k=0;k<3;++k){if(!std::isfinite(v[k]))throw std::runtime_error("Non-finite separation output");out.rms[k]+=double(v[k])*v[k];appendLE(out.wav[k],std::bit_cast<std::uint32_t>(v[k]),4);}
+        out.inputRms+=original*original;
+        out.maxReconstructionError=std::max(out.maxReconstructionError,std::abs(original-(double(h)+double(p)+double(r))));
+    }
+    out.inputRms=std::sqrt(out.inputRms/samples);for(auto& v:out.rms)v=std::sqrt(v/samples);
+    check(c);return out;
+}
+AudioSeparationResult separateWavFile(const std::filesystem::path& path,const std::atomic_bool* c){
+    check(c);std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
+    const auto size=in.tellg();if(size<44||size>static_cast<std::streamoff>(audioSeparationMaxSamples*4+1024*1024))reject();
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));in.seekg(0);
+    for(std::size_t p=0;p<bytes.size();){check(c);const auto n=std::min<std::size_t>(65536,bytes.size()-p);if(!in.read(reinterpret_cast<char*>(bytes.data()+p),static_cast<std::streamsize>(n)))reject();p+=n;}
+    if(in.peek()!=std::char_traits<char>::eof())reject();
+    return separateWav(bytes,c);
+}
+std::string sourceSeparationSummary(const AudioSeparationResult& s,bool fr){
+    std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(8);
+    o<<(fr?"Séparation DSP harmonique/percussive/résiduelle":"DSP harmonic/percussive/residual separation")
+        <<"\n"<<s.sampleRate<<" Hz / "<<s.channels<<" ch / "<<s.frames<<" frames / float32 WAV"
+        <<"\nFFT="<<s.fftSize<<" RMS input="<<s.inputRms<<"; H/P/R="<<s.rms[0]<<"/"<<s.rms[1]<<"/"<<s.rms[2]
+        <<"\n"<<(fr?"Erreur maximale de recombinaison":"Maximum recombination error")<<"="<<s.maxReconstructionError
+        <<"\n"<<(fr?"Masques temps-fréquence DSP, pas de séparation neuronale chant/basse/batterie. Ne pas confondre recombinaison et qualité d’isolation.":"DSP time-frequency masks, not neural vocal/bass/drum separation. Recombination is not isolation quality.");
+    return o.str();
+}
+std::string sourceSeparationPrompt(const AudioSeparationResult& s,bool fr){
+    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Explain only these measured DSP separation results and audition limitations; no confirmed instrument or vocal identity, no isolation-quality claim from reconstruction, no transcription.\n"+sourceSeparationSummary(s,fr);
+}
+std::filesystem::path exportSeparatedAudio(const AudioSeparationResult& s,const std::filesystem::path& parent,const std::atomic_bool* c){
+    check(c);
+    if(!std::filesystem::is_directory(parent)||!s.frames||s.channels<1||s.channels>2||
+       s.sampleRate<8000||s.sampleRate>192000||s.frames>std::uint64_t(s.sampleRate)*audioSeparationMaxSeconds||
+       s.frames*s.channels>audioSeparationMaxSamples)throw std::invalid_argument("Invalid separation export");
+    for(const auto& b:s.wav){const auto w=parse(b,c);if(w.rate!=s.sampleRate||w.channels!=s.channels||w.frames!=s.frames||w.format!=3)throw std::invalid_argument("Invalid separated WAV");}
+    std::filesystem::path folder;
+    for(unsigned n=1;n<=9999;++n){
+        check(c);const auto candidate=parent/("Nexus-Separation-"+std::to_string(n));std::error_code ec;
+        if(std::filesystem::create_directory(candidate,ec)){folder=candidate;break;}
+        if(ec&&ec!=std::errc::file_exists)throw std::filesystem::filesystem_error("Separation directory",candidate,ec);
+    }
+    if(folder.empty())throw std::runtime_error("Separation export directory unavailable");
+    std::vector<std::filesystem::path> created;
+    try{
+        auto write=[&](std::string_view name,std::span<const std::uint8_t> bytes){
+            check(c);const auto path=folder/std::string(name);created.push_back(path);
+            std::ofstream out(path,std::ios::binary|std::ios::trunc);
+            for(std::size_t pos=0;pos<bytes.size();){check(c);const auto n=std::min<std::size_t>(65536,bytes.size()-pos);out.write(reinterpret_cast<const char*>(bytes.data()+pos),static_cast<std::streamsize>(n));if(!out)throw std::runtime_error("Separation write failed");pos+=n;}
+            out.close();if(!out)throw std::runtime_error("Separation close failed");
+        };
+        constexpr std::array<std::string_view,3> names{"01-Harmonic.wav","02-Percussive.wav","03-Residual.wav"};
+        for(unsigned k=0;k<3;++k)write(names[k],s.wav[k]);
+        const auto summary=sourceSeparationSummary(s,true)+"\n"+sourceSeparationSummary(s,false)+"\n";
+        write("manifest.txt",std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(summary.data()),summary.size()));
+        check(c);return folder;
+    }catch(...){std::error_code ec;for(const auto& path:created)std::filesystem::remove(path,ec);std::filesystem::remove(folder,ec);throw;}
 }
 namespace {
 std::string timbreReport(const AudioTimbreDetail& t,bool fr,bool full){

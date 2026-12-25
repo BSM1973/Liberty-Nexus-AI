@@ -540,10 +540,28 @@ int main(int argc,char** argv){
        (timbre.meanMelChange.has_value()!=(timbre.fluxPairs>0))||(timbre.meanMelChange&&!unit(*timbre.meanMelChange)))
         throw std::runtime_error("Timbre measurement mismatch");
     for(double x:timbre.meanMfcc)if(!std::isfinite(x))throw std::runtime_error("Invalid Mel cepstral coefficient");
+    // A one-second excerpt of the existing benchmark render, not a new composition.
+    const auto excerptFrames=std::min<std::uint64_t>(48000,corrected.mix.frames);
+    std::uint64_t firstActive=0;
+    while(firstActive<corrected.mix.frames&&
+          std::all_of(corrected.mix.wav.begin()+44+4*firstActive,corrected.mix.wav.begin()+48+4*firstActive,[](auto x){return x==0;}))++firstActive;
+    const auto excerptStart=std::min(firstActive,corrected.mix.frames-excerptFrames);
+    std::vector<std::uint8_t> excerpt(corrected.mix.wav.begin(),corrected.mix.wav.begin()+44);
+    excerpt.insert(excerpt.end(),corrected.mix.wav.begin()+44+4*excerptStart,corrected.mix.wav.begin()+44+4*(excerptStart+excerptFrames));
+    auto setU32=[&](unsigned pos,std::uint32_t value){for(unsigned k=0;k<4;++k)excerpt[pos+k]=static_cast<std::uint8_t>(value>>(8*k));};
+    setU32(4,36+4*excerptFrames);setU32(40,4*excerptFrames);
+    const auto separation=nexus::separateWav(excerpt,cancel.get());
+    if(separation.frames!=excerptFrames||separation.channels!=2||separation.sampleRate!=48000||
+       !std::isfinite(separation.maxReconstructionError)||separation.maxReconstructionError>1e-6||separation.inputRms<=0)
+        throw std::runtime_error("DSP separation reconstruction mismatch");
+    for(unsigned k=0;k<3;++k)if(separation.wav[k].size()!=58+8*excerptFrames||!std::isfinite(separation.rms[k]))
+        throw std::runtime_error("DSP separation stem mismatch");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
     const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured audio evidence, including timbre and tentative acoustic families, without inventing features.",false),"mix");
+    const auto separationInterpretation=understandingModel->infer(nexus::sourceSeparationPrompt(separation,false),"mix");
+    if(separationInterpretation.empty())throw std::runtime_error("No separation interpretation");
     understandingModel.reset();
     if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_PASS; frames="<<understood.frames<<" rms="<<understood.rms<<"\n"<<nexus::audioUnderstandingSummary(understood,false)<<"\n"<<interpretation<<"\n";
@@ -552,6 +570,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_RHYTHMIC_AUDIO_INTELLIGENCE_PASS; onsets="<<rhythmic.onsetSeconds.size()<<" candidates="<<rhythmic.pulses.size()<<" density="<<rhythmic.eventsPerSecond<<"\n";
     std::cout<<"NEURAL_PITCH_TONAL_AUDIO_PASS; analyzed="<<tonal.sampledWindows<<" tonal="<<tonal.tonalWindows<<" fundamental="<<tonal.fundamentalWindows<<" chroma_sum="<<chromaTotal<<"\n";
     std::cout<<"NEURAL_TIMBRE_INSTRUMENT_AUDIO_PASS; analyzed="<<timbre.sampledWindows<<" mel="<<timbre.melWindows<<" narrow="<<timbre.narrowEnergyFraction<<" rich="<<timbre.richHarmonicFraction<<"\n";
+    std::cout<<"NEURAL_SOURCE_SEPARATION_AUDIO_PASS; frames="<<separation.frames<<" reconstruction_error="<<separation.maxReconstructionError<<"\n"<<separationInterpretation<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

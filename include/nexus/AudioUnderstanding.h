@@ -78,6 +78,22 @@ struct AudioUnderstanding {
     std::optional<double> tempoBpm;
     double tempoConfidence=0;
 };
+// Offline bounded DSP decomposition, not a learned vocal/instrument separator.
+inline constexpr unsigned audioSeparationMaxSeconds=30;
+inline constexpr std::size_t audioSeparationMaxSamples=6000000;
+struct AudioSeparationResult {
+    unsigned sampleRate=0, channels=0, fftSize=0;
+    std::uint64_t frames=0;
+    // Harmonic, percussive, residual; IEEE float32 WAV, original rate/channels.
+    std::array<std::vector<std::uint8_t>,3> wav;
+    std::array<double,3> rms{};
+    double inputRms=0, maxReconstructionError=0;
+};
+AudioSeparationResult separateWav(std::span<const std::uint8_t>,const std::atomic_bool* cancelled=nullptr);
+AudioSeparationResult separateWavFile(const std::filesystem::path&,const std::atomic_bool* cancelled=nullptr);
+std::filesystem::path exportSeparatedAudio(const AudioSeparationResult&,const std::filesystem::path& parent,const std::atomic_bool* cancelled=nullptr);
+std::string sourceSeparationSummary(const AudioSeparationResult&,bool french=true);
+std::string sourceSeparationPrompt(const AudioSeparationResult&,bool french=true);
 // Local RIFF/WAVE PCM16/24/32 or IEEE float32, mono/stereo only; never writes input.
 AudioUnderstanding understandWav(std::span<const std::uint8_t>,const std::atomic_bool* cancelled=nullptr);
 AudioUnderstanding understandWavFile(const std::filesystem::path&,const std::atomic_bool* cancelled=nullptr);
