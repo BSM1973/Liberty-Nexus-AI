@@ -234,6 +234,110 @@ void detailedDynamics(const std::vector<double>& env,unsigned hop,unsigned rate,
     }
     check(c);
 }
+// Observed amplitude onsets; the pulse grid is a candidate, not a beat or meter
+// transcription. Search is bounded by the fixed period range and file limit.
+void advancedRhythm(const std::vector<double>& env,unsigned hop,unsigned rate,double duration,
+                    RhythmicDetail& out,const std::atomic_bool* c){
+    check(c);
+    const double dt=double(hop)/rate;
+    out.resolutionMs=1000*dt;
+    if(env.size()<3)return;
+    const auto peak=*std::max_element(env.begin(),env.end());
+    if(peak<std::pow(10.,-70./20))return;
+    const auto lookback=std::max<std::size_t>(1,std::size_t(std::ceil(.020/dt)));
+    const auto refractory=std::max<std::size_t>(1,std::size_t(std::ceil(.060/dt)));
+    std::size_t last=0;
+    for(std::size_t i=1;i<env.size();++i){
+        if((i&1023u)==0)check(c);
+        const auto lo=i>lookback?i-lookback:0;
+        const double base=*std::min_element(env.begin()+lo,env.begin()+i);
+        if(env[i]>=std::max({2*base,.035*peak,std::pow(10.,-70./20)})&&
+           env[i]>1.35*env[i-1]&&(out.onsetSeconds.empty()||i-last>=refractory)){
+            out.onsetSeconds.push_back(i*dt);last=i;
+        }
+    }
+    const auto& onsets=out.onsetSeconds;
+    out.eventsPerSecond=onsets.size()/duration;
+    if(onsets.size()<2)return;
+    std::vector<double> gaps;
+    for(std::size_t i=1;i<onsets.size();++i)gaps.push_back(onsets[i]-onsets[i-1]);
+    auto median=[](std::vector<double> v){std::sort(v.begin(),v.end());return quantile(v,.5);};
+    const double mid=median(gaps);
+    out.medianIntervalMs=1000*mid;
+    std::vector<double> dev;for(double g:gaps)dev.push_back(std::abs(g-mid));
+    out.intervalMadMs=1000*median(dev);
+    if(onsets.size()<6||onsets.back()-onsets.front()<2.)return;
+    // Alternating long/short gaps only when both phases and pair durations
+    // are supported repeatedly. This is not a claim of musical swing.
+    for(std::size_t phase=0;phase<2;++phase){
+        std::vector<double> pairs,ratios;
+        bool firstLong=false,consistent=true;
+        for(std::size_t i=phase;i+1<gaps.size();i+=2){
+            const auto x=gaps[i],y=gaps[i+1];
+            if(pairs.empty())firstLong=x>y;
+            if((x>y)!=firstLong)consistent=false;
+            pairs.push_back(x+y);ratios.push_back(std::max(x,y)/std::min(x,y));
+        }
+        if(!consistent||pairs.size()<4)continue;
+        const auto period=median(pairs),ratio=median(ratios);
+        if(ratio<1.3||ratio>3||period<.25||period>1.5)continue;
+        unsigned good=0;
+        for(std::size_t i=0;i<pairs.size();++i)
+            if(std::abs(pairs[i]-period)<=.07*period&&std::abs(ratios[i]-ratio)<=.15*ratio)++good;
+        if(good>=.85*pairs.size()){out.alternatingRatio=ratio;break;}
+    }
+    struct Scored{PulseCandidate value;double score;};
+    std::vector<Scored> options;
+    const auto span=onsets.back()-onsets.front();
+    // Candidate periods 250-1500 ms (40-240 BPM), refined against observed gaps
+    // and span. Require alignment and occupied slots to reject sparse harmonics.
+    for(unsigned bin=50;bin<=300;++bin){
+        check(c);
+        double period=bin*.005,weighted=0;unsigned steps=0,matched=0;
+        for(double g:gaps){
+            const auto n=std::lround(g/period);
+            if(n>=1&&n<=4&&std::abs(g-n*period)<=std::max(.025,.055*period)){
+                weighted+=g;steps+=static_cast<unsigned>(n);++matched;
+            }
+        }
+        if(matched<.7*gaps.size()||!steps)continue;
+        period=weighted/steps;
+        const auto nspan=std::lround(span/period);
+        if(nspan<4)continue;
+        const auto refined=span/nspan;
+        if(std::abs(refined-period)<=.02*period)period=refined;
+        if(period<.24999||period>1.50001)continue;
+        period=std::clamp(period,.25,1.5);
+        double x=0,y=0;
+        for(double t:onsets){const double angle=2*pi*std::fmod(t,period)/period;x+=std::cos(angle);y+=std::sin(angle);}
+        if(std::hypot(x,y)<.7*onsets.size())continue;
+        const double phase=std::fmod(std::atan2(y,x)*period/(2*pi)+period,period);
+        std::vector<double> errors;
+        long firstSlot=0,lastSlot=0;unsigned occupied=0;
+        const double tol=std::max(.015,.055*period);
+        for(double t:onsets){
+            const auto slot=std::lround((t-phase)/period);
+            const auto err=std::abs(t-phase-slot*period);
+            if(err>tol)continue;
+            if(errors.empty())firstSlot=slot;
+            if(errors.empty()||slot!=lastSlot)++occupied;
+            lastSlot=slot;errors.push_back(err);
+        }
+        const double alignment=double(errors.size())/onsets.size();
+        if(alignment<.8||occupied<5)continue;
+        const double occupancy=double(occupied)/(lastSlot-firstSlot+1);
+        if(occupancy<.55)continue;
+        const auto error=1000*median(errors);
+        options.push_back({{60/period,phase,alignment,occupancy,error},alignment*occupancy*(1-.5*error/(1000*tol))});
+    }
+    std::sort(options.begin(),options.end(),[](auto a,auto b){return a.score>b.score;});
+    for(const auto& option:options){
+        if(out.pulses.size()==3)break;
+        if(std::none_of(out.pulses.begin(),out.pulses.end(),[&](const auto& p){return std::abs(p.bpm-option.value.bpm)<.04*p.bpm;}))
+            out.pulses.push_back(option.value);
+    }
+    check(c);
+}
 void rhythm(const std::vector<double>& env,unsigned hop,unsigned rate,AudioUnderstanding& a){
     if(env.size()<3||a.peak<1e-5)return;
     const auto max=*std::max_element(env.begin(),env.end());
@@ -275,7 +379,7 @@ AudioUnderstanding understandWav(std::span<const std::uint8_t> bytes,const std::
     if(a.rms>0)a.crestDb=20*std::log10(a.peak/a.rms);
     if(ll>0&&rr>0)a.stereoCorrelation=std::clamp(lr/std::sqrt(ll*rr),-1.,1.);
     if(ll+rr>0)a.sideFraction=std::clamp(side/(2*(ll+rr)),0.,1.);
-    spectrum(w,a,c);detailedSpectrum(w,a.spectral,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);check(c);return a;
+    spectrum(w,a,c);detailedSpectrum(w,a.spectral,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);advancedRhythm(dynamicEnv,dynamicHop,w.rate,double(w.frames)/w.rate,a.rhythmic,c);check(c);return a;
 }
 AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std::atomic_bool* c){
     check(c);std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
@@ -284,6 +388,18 @@ AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std
     for(std::size_t p=0;p<bytes.size();){check(c);const auto n=std::min<std::size_t>(65536,bytes.size()-p);if(!in.read(reinterpret_cast<char*>(bytes.data()+p),static_cast<std::streamsize>(n)))reject();p+=n;}
     if(in.peek()!=std::char_traits<char>::eof())reject();
     return understandWav(bytes,c);
+}
+std::string rhythmicUnderstandingSummary(const RhythmicDetail& d,bool fr){
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
+    s<<(fr?"Rythme avancé":"Advanced rhythm")<<" ("<<d.resolutionMs<<" ms) : "<<d.onsetSeconds.size()
+        <<(fr?" attaques candidates, ":" candidate onsets, ")<<d.eventsPerSecond<<"/s";
+    if(d.medianIntervalMs&&d.intervalMadMs)s<<"; "<<(fr?"intervalle médian/MAD":"median interval/MAD")<<" "<<*d.medianIntervalMs<<"/"<<*d.intervalMadMs<<" ms";
+    if(d.pulses.empty())s<<"\n"<<(fr?"Pulsation indéterminée.":"Pulse undetermined.");
+    for(const auto& p:d.pulses)s<<"\n"<<(fr?"Pulsation candidate":"Pulse candidate")<<" "<<p.bpm<<" BPM; phase "<<p.phaseSeconds<<" s; "
+        <<(fr?"alignement/occupation":"alignment/occupancy")<<" "<<100*p.alignment<<"/"<<100*p.occupancy<<"%; "<<(fr?"écart médian":"median error")<<" "<<p.medianErrorMs<<" ms";
+    if(d.alternatingRatio)s<<"\n"<<(fr?"Rapport alterné long/court":"Alternating long/short ratio")<<" "<<*d.alternatingRatio<<":1";
+    s<<"\n"<<(fr?"Heuristique : subdivisions ambiguës; ni mesure ni swing certifiés.":"Heuristic: subdivision ambiguity; no certified meter or swing.");
+    return s.str();
 }
 std::string dynamicUnderstandingSummary(const DynamicDetail& d,bool fr){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
@@ -323,11 +439,11 @@ std::string audioUnderstandingSummary(const AudioUnderstanding& a,bool fr){
     s<<"\n"<<(fr?"Transitoires candidats":"Onset candidates")<<"="<<a.transients.size()<<"; BPM ";
     if(a.tempoBpm)s<<*a.tempoBpm<<" ("<<(fr?"régularité":"regularity")<<" "<<100*a.tempoConfidence<<"%)";else s<<(fr?"indéterminé":"undetermined");
     s<<"\n"<<(fr?"Tempo heuristique, ambiguïtés de subdivision possibles. Aucun genre, instrument ou tonalité certifié.":"Heuristic tempo, subdivision ambiguity possible. No certified genre, instrument or key.");
-    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr)<<"\n\n"<<dynamicUnderstandingSummary(a.dynamics,fr);
+    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr)<<"\n\n"<<dynamicUnderstandingSummary(a.dynamics,fr)<<"\n\n"<<rhythmicUnderstandingSummary(a.rhythmic,fr);
     return s.str();
 }
 std::string audioUnderstandingPrompt(const AudioUnderstanding& a,std::string_view goal,bool fr){
     if(goal.size()>1000||a.sampleRate<8000||a.channels<1||a.channels>2||a.frames==0)reject();
-    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no claims about key, instrument, genre or source identity, no invented tempo. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+audioUnderstandingSummary(a,fr);
+    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no claims about key, instrument, genre or source identity, no invented tempo. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. Explain candidate pulse alignment, not confirmed beat, meter or swing. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+audioUnderstandingSummary(a,fr);
 }
 }

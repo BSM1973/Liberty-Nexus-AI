@@ -508,15 +508,26 @@ int main(int argc,char** argv){
     if(dynamics.compression&&(dynamics.compression->ratio<1.5||dynamics.compression->ratio>2||
        dynamics.compression->thresholdDbfs<-60||dynamics.compression->thresholdDbfs>-3))
         throw std::runtime_error("Compression suggestion outside bounds");
+    const auto& rhythmic=understood.rhythmic;
+    if(!std::isfinite(rhythmic.eventsPerSecond)||rhythmic.eventsPerSecond<0||rhythmic.pulses.size()>3||
+       !std::is_sorted(rhythmic.onsetSeconds.begin(),rhythmic.onsetSeconds.end())||
+       std::any_of(rhythmic.onsetSeconds.begin(),rhythmic.onsetSeconds.end(),[&](double t){return !std::isfinite(t)||t<0||t>=double(understood.frames)/understood.sampleRate;}))
+        throw std::runtime_error("Rhythmic measurement mismatch");
+    for(const auto& p:rhythmic.pulses)
+        if(!std::isfinite(p.bpm)||p.bpm<40||p.bpm>240||p.alignment<.8||p.alignment>1||p.occupancy<.55||p.occupancy>1||
+           !std::isfinite(p.phaseSeconds)||p.phaseSeconds<0||p.phaseSeconds>=60./p.bpm+1e-10||
+           !std::isfinite(p.medianErrorMs)||p.medianErrorMs<0)
+            throw std::runtime_error("Rhythmic pulse candidate outside bounds");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
-    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral and dynamic features and optional audition settings, without inventing features.",false),"mix");
+    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral, dynamic and rhythmic features without inventing features.",false),"mix");
     understandingModel.reset();
     if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_PASS; frames="<<understood.frames<<" rms="<<understood.rms<<"\n"<<nexus::audioUnderstandingSummary(understood,false)<<"\n"<<interpretation<<"\n";
     std::cout<<"NEURAL_SPECTRAL_INTELLIGENCE_PASS; bands=31 fft="<<spectral.fftSize<<" spectral_sum="<<bandTotal<<" peaks="<<spectral.peaks.size()<<"\n";
     std::cout<<"NEURAL_TRANSIENT_DYNAMIC_PASS; windows="<<dynamics.windows<<" active="<<dynamics.activeWindows<<" range_db="<<dynamics.rangeDb<<" candidates="<<dynamics.onsetCandidates<<" complete_envelopes="<<dynamics.completeEvents<<"\n";
+    std::cout<<"NEURAL_RHYTHMIC_AUDIO_INTELLIGENCE_PASS; onsets="<<rhythmic.onsetSeconds.size()<<" candidates="<<rhythmic.pulses.size()<<" density="<<rhythmic.eventsPerSecond<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

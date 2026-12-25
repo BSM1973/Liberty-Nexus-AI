@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyNexusAI VERSION 0.6.2 LANGUAGES C CXX)
+project(LibertyNexusAI VERSION 0.6.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NEXUS_BUILD_TESTS "Build engine tests" ON)

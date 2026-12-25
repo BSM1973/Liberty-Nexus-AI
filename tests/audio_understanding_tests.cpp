@@ -89,6 +89,38 @@ int main(){
     assert(silence.dynamics.activeWindows==0&&!silence.dynamics.attackMs&&!silence.dynamics.compression);
     auto clicks=wav(rate,rate*6,1,16,1,[](unsigned i,unsigned){return i%24000<480?.5:0.;});
     const auto pulse=understandWav(clicks);assert(pulse.tempoBpm&&std::abs(*pulse.tempoBpm-120)<.01&&pulse.tempoConfidence>.99);
+    const auto& rhythm=pulse.rhythmic;
+    assert(rhythm.onsetSeconds.size()==11&&rhythm.medianIntervalMs&&rhythm.intervalMadMs);
+    assert(std::abs(*rhythm.medianIntervalMs-500)<.01&&*rhythm.intervalMadMs<.01);
+    assert(!rhythm.pulses.empty()&&std::abs(rhythm.pulses.front().bpm-120)<.1);
+    assert(rhythm.pulses.front().alignment>.99&&rhythm.pulses.front().occupancy>.99&&!rhythm.alternatingRatio);
+    assert(a.rhythmic.onsetSeconds.empty()&&a.rhythmic.pulses.empty()&&silence.rhythmic.pulses.empty());
+    // Repeated nonmusical measurement clicks with a missing pulse.
+    auto missing=understandWav(wav(rate,rate*8,1,16,1,[](unsigned i,unsigned){
+        return i/24000!=6&&i%24000<480?.5:0.;
+    }));
+    assert(!missing.rhythmic.pulses.empty()&&std::abs(missing.rhythmic.pulses.front().bpm-120)<.1);
+    assert(missing.rhythmic.pulses.front().occupancy<1&&missing.rhythmic.pulses.front().occupancy>.85);
+    // Alternating 300/200 ms gaps (ratio 3:2) are measured, not labelled swing.
+    auto alternating=understandWav(wav(rate,rate*8,1,16,1,[](unsigned i,unsigned){
+        const auto pos=i%24000;return (pos<480||(pos>=14400&&pos<14880))?.5:0.;
+    }));
+    assert(alternating.rhythmic.alternatingRatio&&std::abs(*alternating.rhythmic.alternatingRatio-1.5)<.05);
+    assert(!rhythm.alternatingRatio);
+    const std::array<double,10> irregularTimes{.11,.29,.88,1.14,1.93,2.1,2.76,3.55,3.78,4.71};
+    auto irregular=understandWav(wav(rate,rate*5,1,16,1,[&](unsigned i,unsigned){
+        const double t=double(i)/rate;
+        return std::any_of(irregularTimes.begin(),irregularTimes.end(),[&](double at){return t>=at&&t<at+.01;})?.5:0.;
+    }));
+    assert(irregular.rhythmic.onsetSeconds.size()==irregularTimes.size()&&irregular.rhythmic.pulses.empty()&&!irregular.rhythmic.alternatingRatio);
+    auto nonInteger=understandWav(wav(44100,44100*25,1,16,1,[](unsigned i,unsigned){
+        return std::fmod(double(i)/44100,60./137)<.012?.5:0.;
+    }));
+    assert(!nonInteger.rhythmic.pulses.empty()&&std::abs(nonInteger.rhythmic.pulses.front().bpm-137)<.3);
+    assert(nonInteger.rhythmic.pulses.front().medianErrorMs<6);
+    assert(audioUnderstandingPrompt(pulse,"Mix",false).find("Pulse candidate 120.00 BPM")!=std::string::npos);
+    assert(rhythmicUnderstandingSummary(irregular.rhythmic,false).find("Pulse undetermined")!=std::string::npos);
+    std::cout<<rhythmicUnderstandingSummary(rhythm,false)<<"\n"<<rhythmicUnderstandingSummary(alternating.rhythmic,false)<<"\n";
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
     assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
     for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){
