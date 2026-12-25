@@ -24,12 +24,24 @@ struct SpectralDetail {
     std::array<bool,31> covered{};
     std::vector<SpectralPeak> peaks;
 };
+struct CompressionAudition {
+    double thresholdDbfs=0, ratio=1, attackMs=0, releaseMs=0;
+};
+struct DynamicDetail {
+    double windowMs=0, activeFraction=0;
+    unsigned windows=0, activeWindows=0, onsetCandidates=0, completeEvents=0;
+    // Percentiles of active RMS windows, not LUFS or certified LRA.
+    double p10Dbfs=0, p50Dbfs=0, p95Dbfs=0, rangeDb=0;
+    std::optional<double> attackMs, sustainMs, releaseMs;
+    std::optional<CompressionAudition> compression;
+};
 struct AudioUnderstanding {
     unsigned sampleRate=0, channels=0, bits=0;
     std::uint64_t frames=0, clippedSamples=0;
     double peak=0, rms=0, crestDb=0, dc=0, stereoCorrelation=0, sideFraction=0;
     std::array<double,6> bands{};
     SpectralDetail spectral;
+    DynamicDetail dynamics;
     std::vector<double> transients;
     std::optional<double> tempoBpm;
     double tempoConfidence=0;
@@ -37,6 +49,7 @@ struct AudioUnderstanding {
 // Local RIFF/WAVE PCM16/24/32 or IEEE float32, mono/stereo only; never writes input.
 AudioUnderstanding understandWav(std::span<const std::uint8_t>,const std::atomic_bool* cancelled=nullptr);
 AudioUnderstanding understandWavFile(const std::filesystem::path&,const std::atomic_bool* cancelled=nullptr);
+std::string dynamicUnderstandingSummary(const DynamicDetail&,bool french=true);
 std::string spectralUnderstandingSummary(const SpectralDetail&,bool french=true);
 std::string audioUnderstandingSummary(const AudioUnderstanding&,bool french=true);
 std::string audioUnderstandingPrompt(const AudioUnderstanding&,std::string_view goal,bool french=true);

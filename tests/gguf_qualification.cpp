@@ -500,14 +500,23 @@ int main(int argc,char** argv){
        !std::isfinite(spectral.centroidHz)||spectral.centroidHz<=0||spectral.centroidHz>24000||
        spectral.rolloff85Hz<=0||spectral.rolloff85Hz>24000||spectral.peaks.size()>6)
         throw std::runtime_error("Advanced spectral measurement mismatch");
+    const auto& dynamics=understood.dynamics;
+    if(dynamics.windows!=understood.frames/240||dynamics.activeWindows==0||
+       dynamics.activeWindows>dynamics.windows||dynamics.activeFraction<=0||dynamics.activeFraction>1||
+       !std::isfinite(dynamics.rangeDb)||dynamics.rangeDb<0||dynamics.p10Dbfs>dynamics.p50Dbfs||dynamics.p50Dbfs>dynamics.p95Dbfs)
+        throw std::runtime_error("Temporal dynamics measurement mismatch");
+    if(dynamics.compression&&(dynamics.compression->ratio<1.5||dynamics.compression->ratio>2||
+       dynamics.compression->thresholdDbfs<-60||dynamics.compression->thresholdDbfs>-3))
+        throw std::runtime_error("Compression suggestion outside bounds");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
-    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral concentrations and optional EQ audition, without inventing features.",false),"mix");
+    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral and dynamic features and optional audition settings, without inventing features.",false),"mix");
     understandingModel.reset();
     if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_PASS; frames="<<understood.frames<<" rms="<<understood.rms<<"\n"<<nexus::audioUnderstandingSummary(understood,false)<<"\n"<<interpretation<<"\n";
     std::cout<<"NEURAL_SPECTRAL_INTELLIGENCE_PASS; bands=31 fft="<<spectral.fftSize<<" spectral_sum="<<bandTotal<<" peaks="<<spectral.peaks.size()<<"\n";
+    std::cout<<"NEURAL_TRANSIENT_DYNAMIC_PASS; windows="<<dynamics.windows<<" active="<<dynamics.activeWindows<<" range_db="<<dynamics.rangeDb<<" candidates="<<dynamics.onsetCandidates<<" complete_envelopes="<<dynamics.completeEvents<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

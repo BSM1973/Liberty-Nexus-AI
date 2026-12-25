@@ -52,12 +52,41 @@ int main(){
     assert(!lowRate.spectral.covered[30]&&lowRate.spectral.covered[12]&&std::abs(normalized(lowRate.spectral)-1)<1e-10);
     auto highRate=understandWav(wav(192000,192000,1,32,3,[](unsigned i,unsigned){return .2*std::sin(2*3.141592653589793*30000*i/192000);}));
     assert(highRate.spectral.fftSize==32768&&highRate.spectral.outsideFraction>.99&&highRate.spectral.peaks.empty());
+    const auto& steady=a.dynamics;
+    assert(steady.windows==200&&steady.activeWindows==200&&steady.activeFraction==1);
+    assert(std::abs(steady.p50Dbfs+9.0309)<.1&&steady.rangeDb<.1);
+    assert(!steady.compression&&!steady.attackMs&&!steady.releaseMs&&steady.onsetCandidates==0);
+    // Isolated amplitude envelope on a nonmusical 1 kHz test signal:
+    // 100 ms linear rise, 120 ms hold, 150 ms fall, observed silence on both sides.
+    auto envelope=understandWav(wav(rate,rate,1,16,1,[](unsigned i,unsigned){
+        const double t=double(i)/rate-.2;
+        double gain=0;
+        if(t>=0&&t<.1)gain=t/.1;
+        else if(t>=.1&&t<.22)gain=1.;
+        else if(t>=.22&&t<.37)gain=(.37-t)/.15;
+        return .5*gain*std::sin(2*3.141592653589793*1000*i/rate);
+    }));
+    const auto& ev=envelope.dynamics;
+    assert(ev.completeEvents==1&&ev.attackMs&&ev.releaseMs&&ev.sustainMs);
+    assert(std::abs(*ev.attackMs-80)<12&&std::abs(*ev.releaseMs-120)<12&&std::abs(*ev.sustainMs-195)<15);
+    assert(ev.onsetCandidates>=1&&ev.activeFraction>.3&&ev.activeFraction<.4);
+    auto step=understandWav(wav(rate,rate*3,1,16,1,[](unsigned i,unsigned){
+        const auto amp=i>=rate&&i<rate*2?.4:.05;
+        return amp*std::sin(2*3.141592653589793*1000*i/rate);
+    }));
+    assert(step.dynamics.compression&&step.dynamics.compression->ratio==2);
+    assert(step.dynamics.p95Dbfs-step.dynamics.p50Dbfs>17&&step.dynamics.rangeDb>17);
+    assert(!step.dynamics.attackMs&&step.dynamics.completeEvents==0);
+    assert(step.dynamics.compression->thresholdDbfs>=-60&&step.dynamics.compression->thresholdDbfs<=-3);
+    auto tiny=understandWav(wav(rate,100,1,16,1,[](unsigned,unsigned){return .1;}));
+    assert(tiny.dynamics.windows==0&&!tiny.dynamics.compression&&!tiny.dynamics.attackMs);
     auto opposite=wav(44100,44100,2,24,1,[](unsigned i,unsigned ch){return (ch?-1:1)*.25*std::sin(2*3.141592653589793*80*i/44100);});
     auto b=understandWav(opposite);assert(b.stereoCorrelation<-.999&&b.sideFraction>.999&&b.bands[0]>.9);
     assert(b.spectral.energyFractions[6]>.95&&std::abs(b.spectral.centroidHz-80)<3);
     auto silence=understandWav(wav(44100,44100,1,32,1,[](unsigned,unsigned){return 0.;}));
     assert(silence.peak==0&&silence.rms==0&&!silence.tempoBpm&&silence.transients.empty());
     assert(silence.spectral.activeWindows==0&&silence.spectral.peaks.empty());
+    assert(silence.dynamics.activeWindows==0&&!silence.dynamics.attackMs&&!silence.dynamics.compression);
     auto clicks=wav(rate,rate*6,1,16,1,[](unsigned i,unsigned){return i%24000<480?.5:0.;});
     const auto pulse=understandWav(clicks);assert(pulse.tempoBpm&&std::abs(*pulse.tempoBpm-120)<.01&&pulse.tempoConfidence>.99);
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
@@ -86,5 +115,8 @@ int main(){
     rejects([&]{audioUnderstandingPrompt(a,std::string(1001,'x'));});
     assert(audioUnderstandingPrompt(a,"Mix",false).find("Persistent narrow peaks")!=std::string::npos);
     assert(audioUnderstandingPrompt(a,"Mix",false).find("no automatic correction")!=std::string::npos);
+    assert(audioUnderstandingPrompt(a,"Mix",false).find("Temporal dynamics")!=std::string::npos);
+    assert(audioUnderstandingPrompt(step,"Mix",false).find("Compression audition only")!=std::string::npos);
+    std::cout<<dynamicUnderstandingSummary(ev,false)<<"\n"<<dynamicUnderstandingSummary(step.dynamics,false)<<"\n";
     std::cout<<audioUnderstandingSummary(a,false)<<"\n"<<audioUnderstandingSummary(pulse,false)<<"\n";
 }

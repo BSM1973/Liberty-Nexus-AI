@@ -165,6 +165,75 @@ void detailedSpectrum(const Wave& w,SpectralDetail& d,const std::atomic_bool* c)
         if(std::none_of(d.peaks.begin(),d.peaks.end(),[&](const auto& p){return std::abs(p.hz-peak.hz)<4*d.resolutionHz;}))d.peaks.push_back(peak);
     }
 }
+double quantile(const std::vector<double>& sorted,double p){
+    const auto at=p*(sorted.size()-1);
+    const auto lo=static_cast<std::size_t>(at),hi=std::min(lo+1,sorted.size()-1);
+    return sorted[lo]+(sorted[hi]-sorted[lo])*(at-lo);
+}
+// Five millisecond RMS envelope. Statistics describe observed activity, not
+// instrument-specific ADSR parameters or EBU loudness range.
+void detailedDynamics(const std::vector<double>& env,unsigned hop,unsigned rate,DynamicDetail& d,const std::atomic_bool* c){
+    check(c);d.windowMs=1000.*hop/rate;d.windows=static_cast<unsigned>(env.size());
+    if(env.empty())return;
+    const auto maximum=*std::max_element(env.begin(),env.end());
+    const auto floor=std::max(std::pow(10.,-70./20),maximum*.01);
+    if(maximum<floor)return;
+    std::vector<double> levels;levels.reserve(env.size());
+    for(std::size_t k=0;k<env.size();++k){if((k&1023u)==0)check(c);if(env[k]>=floor)levels.push_back(20*std::log10(env[k]));}
+    if(levels.empty())return;
+    d.activeWindows=static_cast<unsigned>(levels.size());d.activeFraction=double(levels.size())/env.size();
+    std::sort(levels.begin(),levels.end());
+    d.p10Dbfs=quantile(levels,.1);d.p50Dbfs=quantile(levels,.5);d.p95Dbfs=quantile(levels,.95);
+    d.rangeDb=d.p95Dbfs-d.p10Dbfs;
+    const auto lookback=std::max<std::size_t>(1,std::size_t(std::ceil(20/d.windowMs)));
+    const auto refractory=std::max<std::size_t>(1,std::size_t(std::ceil(80/d.windowMs)));
+    std::size_t last=0;
+    for(std::size_t i=1;i<env.size();++i){
+        if((i&1023u)==0)check(c);
+        const auto begin=i>lookback?i-lookback:0;
+        const auto local=*std::min_element(env.begin()+begin,env.begin()+i);
+        if(env[i]>=std::max({2*local,maximum*.05,floor})&&env[i]>1.3*env[i-1]&&
+           (!d.onsetCandidates||i-last>=refractory)){++d.onsetCandidates;last=i;}
+    }
+    // Only measure a complete isolated envelope with observed quiet on both
+    // sides. Never invent release for truncated or continuously sustained audio.
+    std::vector<double> attacks,sustains,releases;
+    const auto quiet=std::max<std::size_t>(2,std::size_t(std::ceil(10/d.windowMs)));
+    for(std::size_t i=0;i<env.size();){
+        check(c);
+        if(env[i]<floor){++i;continue;}
+        const auto first=i;while(i<env.size()&&env[i]>=floor){if((i&1023u)==0)check(c);++i;}
+        const auto end=i;
+        if(first<quiet||end+quiet>env.size()||end-first<4||
+           !std::all_of(env.begin()+first-quiet,env.begin()+first,[&](double v){return v<floor;})||
+           !std::all_of(env.begin()+end,env.begin()+end+quiet,[&](double v){return v<floor;}))continue;
+        const auto peak=*std::max_element(env.begin()+first,env.begin()+end);
+        if(peak<maximum*.05||peak*.1<floor)continue;
+        auto a10=first;while(a10<end&&env[a10]<peak*.1)++a10;
+        auto a90=a10;while(a90<end&&env[a90]<peak*.9)++a90;
+        auto r10=end-1;while(r10>first&&env[r10]<peak*.1)--r10;
+        auto r90=r10;while(r90>first&&env[r90]<peak*.9)--r90;
+        if(a90>=end||r90<a90)continue;
+        const auto sustain=std::count_if(env.begin()+first,env.begin()+end,[&](double v){return v>=peak*.7;});
+        attacks.push_back((a90-a10)*d.windowMs);
+        sustains.push_back(sustain*d.windowMs);
+        releases.push_back((r10-r90)*d.windowMs);
+    }
+    d.completeEvents=static_cast<unsigned>(attacks.size());
+    if(d.completeEvents){
+        std::sort(attacks.begin(),attacks.end());std::sort(sustains.begin(),sustains.end());std::sort(releases.begin(),releases.end());
+        d.attackMs=quantile(attacks,.5);d.sustainMs=quantile(sustains,.5);d.releaseMs=quantile(releases,.5);
+    }
+    // Only offer a gentle audition if a substantial upper-tail level spread
+    // was actually observed. No processor is applied, no loudness target implied.
+    if(d.activeWindows>=20&&d.p95Dbfs-d.p50Dbfs>=6){
+        d.compression=CompressionAudition{std::clamp(d.p95Dbfs-3.,-60.,-3.),
+            d.p95Dbfs-d.p50Dbfs>=12?2.:1.5,
+            std::clamp(d.attackMs.value_or(15.)+10.,10.,35.),
+            std::clamp(d.releaseMs.value_or(100.),60.,200.)};
+    }
+    check(c);
+}
 void rhythm(const std::vector<double>& env,unsigned hop,unsigned rate,AudioUnderstanding& a){
     if(env.size()<3||a.peak<1e-5)return;
     const auto max=*std::max_element(env.begin(),env.end());
@@ -191,19 +260,22 @@ AudioUnderstanding understandWav(std::span<const std::uint8_t> bytes,const std::
     const auto w=parse(bytes,c);AudioUnderstanding a;a.sampleRate=w.rate;a.channels=w.channels;a.bits=w.bits;a.frames=w.frames;
     double energy=0,dc=0,ll=0,rr=0,lr=0,side=0,block=0;
     const unsigned hop=std::max(1u,w.rate/100);std::vector<double> env;env.reserve(w.frames/hop+1);
+    const unsigned dynamicHop=std::max(1u,w.rate/200);std::vector<double> dynamicEnv;dynamicEnv.reserve(w.frames/dynamicHop);
+    double dynamicEnergy=0;
     for(std::size_t i=0;i<w.frames;++i){
         if((i&4095u)==0)check(c);
         const double l=w.sample(i,0),r=w.channels==2?w.sample(i,1):l;
-        for(unsigned ch=0;ch<w.channels;++ch){const auto v=ch?r:l;const auto abs=std::abs(v);a.peak=std::max(a.peak,abs);dc+=v;energy+=v*v;block+=v*v;if(abs>=1.-1./32768)++a.clippedSamples;}
+        for(unsigned ch=0;ch<w.channels;++ch){const auto v=ch?r:l;const auto abs=std::abs(v);a.peak=std::max(a.peak,abs);dc+=v;energy+=v*v;block+=v*v;dynamicEnergy+=v*v;if(abs>=1.-1./32768)++a.clippedSamples;}
         ll+=l*l;rr+=r*r;lr+=l*r;side+=(l-r)*(l-r);
         if((i+1)%hop==0){env.push_back(std::sqrt(block/(hop*w.channels)));block=0;}
+        if((i+1)%dynamicHop==0){dynamicEnv.push_back(std::sqrt(dynamicEnergy/(dynamicHop*w.channels)));dynamicEnergy=0;}
     }
     const double count=double(w.frames)*w.channels;
     a.rms=std::sqrt(energy/count);a.dc=dc/count;
     if(a.rms>0)a.crestDb=20*std::log10(a.peak/a.rms);
     if(ll>0&&rr>0)a.stereoCorrelation=std::clamp(lr/std::sqrt(ll*rr),-1.,1.);
     if(ll+rr>0)a.sideFraction=std::clamp(side/(2*(ll+rr)),0.,1.);
-    spectrum(w,a,c);detailedSpectrum(w,a.spectral,c);rhythm(env,hop,w.rate,a);check(c);return a;
+    spectrum(w,a,c);detailedSpectrum(w,a.spectral,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);check(c);return a;
 }
 AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std::atomic_bool* c){
     check(c);std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
@@ -212,6 +284,19 @@ AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std
     for(std::size_t p=0;p<bytes.size();){check(c);const auto n=std::min<std::size_t>(65536,bytes.size()-p);if(!in.read(reinterpret_cast<char*>(bytes.data()+p),static_cast<std::streamsize>(n)))reject();p+=n;}
     if(in.peek()!=std::char_traits<char>::eof())reject();
     return understandWav(bytes,c);
+}
+std::string dynamicUnderstandingSummary(const DynamicDetail& d,bool fr){
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
+    s<<(fr?"Dynamique temporelle":"Temporal dynamics")<<" ("<<d.windowMs<<" ms RMS; "<<d.windows<<(fr?" fenêtres":" windows")<<")";
+    if(!d.activeWindows){s<<"\n"<<(fr?"Aucune fenêtre active exploitable.":"No usable active windows.");return s.str();}
+    s<<"\n"<<(fr?"Activité":"Activity")<<"="<<100*d.activeFraction<<"%; P10/P50/P95 dBFS="<<d.p10Dbfs<<"/"<<d.p50Dbfs<<"/"<<d.p95Dbfs<<"; P95-P10="<<d.rangeDb<<" dB";
+    s<<"\n"<<(fr?"Attaques candidates":"Onset candidates")<<"="<<d.onsetCandidates<<"; "<<(fr?"Enveloppes isolées complètes":"Complete isolated envelopes")<<"="<<d.completeEvents;
+    if(d.attackMs&&d.sustainMs&&d.releaseMs)s<<"\n"<<(fr?"Médianes attaque 10-90% / maintien >=70% / déclin 90-10%":"Median rise 10-90% / hold >=70% / fall 90-10%")<<" (ms)="<<*d.attackMs<<"/"<<*d.sustainMs<<"/"<<*d.releaseMs;
+    else s<<"\n"<<(fr?"Attaque/maintien/déclin isolés indéterminés.":"Isolated rise/hold/fall undetermined.");
+    if(d.compression){const auto& p=*d.compression;s<<"\n"<<(fr?"Essai compression seulement":"Compression audition only")<<": threshold "<<p.thresholdDbfs<<" dBFS, ratio "<<p.ratio<<":1, attack "<<p.attackMs<<" ms, release "<<p.releaseMs<<" ms";}
+    else s<<"\n"<<(fr?"Aucune compression suggérée par ces mesures.":"No compression suggested by these measurements.");
+    s<<"\n"<<(fr?"P95-P10 RMS actif, pas LRA LUFS; paramètres d’enveloppe estimés, pas ADSR instrument. Aucune compression appliquée.":"Active RMS P95-P10, not LUFS LRA; approximate envelopes, not instrument ADSR. No compression applied.");
+    return s.str();
 }
 std::string spectralUnderstandingSummary(const SpectralDetail& d,bool fr){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
@@ -238,11 +323,11 @@ std::string audioUnderstandingSummary(const AudioUnderstanding& a,bool fr){
     s<<"\n"<<(fr?"Transitoires candidats":"Onset candidates")<<"="<<a.transients.size()<<"; BPM ";
     if(a.tempoBpm)s<<*a.tempoBpm<<" ("<<(fr?"régularité":"regularity")<<" "<<100*a.tempoConfidence<<"%)";else s<<(fr?"indéterminé":"undetermined");
     s<<"\n"<<(fr?"Tempo heuristique, ambiguïtés de subdivision possibles. Aucun genre, instrument ou tonalité certifié.":"Heuristic tempo, subdivision ambiguity possible. No certified genre, instrument or key.");
-    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr);
+    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr)<<"\n\n"<<dynamicUnderstandingSummary(a.dynamics,fr);
     return s.str();
 }
 std::string audioUnderstandingPrompt(const AudioUnderstanding& a,std::string_view goal,bool fr){
     if(goal.size()>1000||a.sampleRate<8000||a.channels<1||a.channels>2||a.frames==0)reject();
-    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no claims about key, instrument, genre or source identity, no invented tempo. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+audioUnderstandingSummary(a,fr);
+    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no claims about key, instrument, genre or source identity, no invented tempo. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+audioUnderstandingSummary(a,fr);
 }
 }
