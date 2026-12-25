@@ -80,7 +80,8 @@ void spectrum(const Wave& w,AudioUnderstanding& a,const std::atomic_bool* c){
 // Aggregate-only pitch evidence. The spectral analysis uses channel power
 // rather than mixing samples, preserving antiphase signals.
 struct PitchPeak {double hz,energy;};
-void collectTonalFrame(const std::vector<double>& frame,double resolution,double sum,
+struct TimbreFrameEvidence {double narrowFraction=0;bool richHarmonic=false;};
+TimbreFrameEvidence collectTonalFrame(const std::vector<double>& frame,double resolution,double sum,
                        TonalDetail& tonal,std::vector<double>& fundamentals){
     const auto half=frame.size()-1;
     std::vector<PitchPeak> peaks;
@@ -98,7 +99,8 @@ void collectTonalFrame(const std::vector<double>& frame,double resolution,double
     std::sort(peaks.begin(),peaks.end(),[](auto a,auto b){return a.energy>b.energy;});
     if(peaks.size()>12)peaks.resize(12);
     double narrow=0;for(auto p:peaks)narrow+=p.energy;
-    if(narrow<sum*.55)return;
+    TimbreFrameEvidence evidence{std::clamp(narrow/sum,0.,1.),false};
+    if(narrow<sum*.55)return evidence;
     std::array<double,12> chroma{};
     double mapped=0;
     for(auto p:peaks){
@@ -117,15 +119,18 @@ void collectTonalFrame(const std::vector<double>& frame,double resolution,double
     std::sort(peaks.begin(),peaks.end(),[](auto a,auto b){return a.hz<b.hz;});
     for(auto p:peaks){
         if(p.hz<50||p.hz>1800||p.energy<sum*.06)continue;
-        double harmonic=0;
+        double harmonic=0;unsigned partials=0;
         for(auto q:peaks){
             const auto multiple=std::lround(q.hz/p.hz);
-            if(multiple>=1&&multiple<=12&&std::abs(q.hz-multiple*p.hz)<=std::max(resolution*1.25,q.hz*.012))harmonic+=q.energy;
+            if(multiple>=1&&multiple<=12&&std::abs(q.hz-multiple*p.hz)<=std::max(resolution*1.25,q.hz*.012)){
+                harmonic+=q.energy;if(q.energy>=sum*.03)++partials;
+            }
         }
         if(harmonic>=narrow*.80&&harmonic>=sum*.70){
-            fundamentals.push_back(p.hz);++tonal.fundamentalWindows;break;
+            fundamentals.push_back(p.hz);++tonal.fundamentalWindows;evidence.richHarmonic=partials>=2;break;
         }
     }
+    return evidence;
 }
 void finishTonal(TonalDetail& t,std::vector<double>& fundamentals){
     if(t.tonalWindows)for(auto& x:t.pitchClassEnergy)x/=t.tonalWindows;
@@ -156,9 +161,87 @@ void finishTonal(TonalDetail& t,std::vector<double>& fundamentals){
     auto best=candidates[0];best.margin=best.score-candidates[1].score;
     if(best.score>=.55&&best.margin>=.065)t.keyCandidate=best;
 }
+// 24 triangular Mel filters on the existing FFT. Normalized powers make
+// the cepstral shape level-independent. No external classifier or model.
+constexpr unsigned melBands=24;
+struct MelWeight{unsigned index=0;double weight=0;};
+using MelPowers=std::array<double,melBands>;
+using MelWeights=std::vector<std::array<MelWeight,2>>;
+MelWeights makeMelWeights(unsigned half,double resolution,double upper){
+    std::array<double,melBands+2> edge{};
+    const auto mel=[](double hz){return std::log1p(hz/700.);};
+    for(unsigned i=0;i<edge.size();++i)
+        edge[i]=700*std::expm1(mel(40.)+(mel(upper)-mel(40.))*i/(edge.size()-1));
+    MelWeights weights(half+1);
+    for(unsigned k=1;k<=half;++k){
+        const double hz=k*resolution;
+        auto it=std::upper_bound(edge.begin(),edge.end(),hz);
+        if(it==edge.begin()||it==edge.end())continue;
+        const auto j=static_cast<unsigned>(it-edge.begin()-1);
+        const auto t=std::clamp((hz-edge[j])/(edge[j+1]-edge[j]),0.,1.);
+        if(j>=1)weights[k][0]={j-1,1-t};
+        if(j<melBands)weights[k][1]={j,t};
+    }
+    return weights;
+}
+void collectTimbreFrame(const std::vector<double>& frame,double resolution,double sum,
+                        const TimbreFrameEvidence& evidence,const MelWeights& filters,
+                        double startSeconds,std::optional<MelPowers>& previous,double& previousTime,
+                        AudioTimbreDetail& t){
+    ++t.sampledWindows;t.narrowEnergyFraction+=evidence.narrowFraction;
+    if(evidence.richHarmonic)t.richHarmonicFraction+=1;
+    double centroid=0,second=0;
+    MelPowers mel{};
+    for(std::size_t k=1;k<frame.size();++k){
+        const double f=k*resolution,p=frame[k]/sum;
+        centroid+=f*p;second+=f*f*p;
+        for(auto w:filters[k])mel[w.index]+=w.weight*p;
+    }
+    t.meanCentroidHz+=centroid;
+    t.meanBandwidthHz+=std::sqrt(std::max(0.,second-centroid*centroid));
+    const auto melSum=std::accumulate(mel.begin(),mel.end(),0.);
+    if(melSum<.05){previous.reset();return;}
+    ++t.melWindows;
+    for(auto& x:mel)x/=melSum;
+    for(unsigned m=1;m<=t.meanMfcc.size();++m){
+        double coefficient=0;
+        for(unsigned j=0;j<melBands;++j)coefficient+=std::log(std::max(1e-8,mel[j]))*std::cos(pi*m*(j+.5)/melBands);
+        t.meanMfcc[m-1]+=coefficient*std::sqrt(2./melBands);
+    }
+    // Only compare nearby eligible frames, not sparse snapshots minutes apart.
+    if(previous&&startSeconds-previousTime<=.25){
+        double change=0;for(unsigned j=0;j<melBands;++j)change+=std::abs(mel[j]-(*previous)[j]);
+        t.meanMelChange=t.meanMelChange.value_or(0.)+.5*change;++t.fluxPairs;
+    }
+    previous=mel;previousTime=startSeconds;
+}
+void finishTimbre(AudioTimbreDetail& t){
+    if(t.sampledWindows){
+        t.meanCentroidHz/=t.sampledWindows;t.meanBandwidthHz/=t.sampledWindows;
+        t.narrowEnergyFraction/=t.sampledWindows;t.richHarmonicFraction/=t.sampledWindows;
+    }
+    if(t.melWindows)for(auto& x:t.meanMfcc)x/=t.melWindows;
+    if(t.fluxPairs&&t.meanMelChange)*t.meanMelChange/=t.fluxPairs;
+}
+void instrumentFamilyHypothesis(AudioUnderstanding& a){
+    auto& t=a.timbre;const auto& d=a.dynamics;
+    if(t.sampledWindows<3||t.melWindows<.65*t.sampledWindows||a.sampleRate<16000)return;
+    const auto attack=d.attackMs.value_or(1e9),hold=d.sustainMs.value_or(1e9),release=d.releaseMs.value_or(1e9);
+    // Conservative acoustic-family hints. Timbre alone cannot identify
+    // individual instruments, distinguish samples/synthesis or unmix sources.
+    if(t.narrowEnergyFraction<=.25&&a.spectral.flatness>=.22&&
+       d.completeEvents>=2&&attack<=35&&hold<=100&&release<=120)
+        t.family=AudioInstrumentFamily::unpitchedPercussionLike;
+    else if(t.richHarmonicFraction>=.55&&d.completeEvents>=2&&attack<=45&&hold<=180&&release>=10&&release<=300)
+        t.family=AudioInstrumentFamily::pluckedOrStruckLike;
+    else if(t.richHarmonicFraction>=.65&&d.activeFraction>=.7&&
+            (!d.completeEvents||hold>=180)&&
+            (a.rhythmic.eventsPerSecond<=2||(a.tonal.stableFundamentalHz&&t.meanMelChange&&*t.meanMelChange<=.05)))
+        t.family=AudioInstrumentFamily::sustainedHarmonicLike;
+}
 // Bounded high-resolution Welch-style estimate. Channel powers are added
 // rather than summing waveforms, so antiphase signals retain their energy.
-void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,const std::atomic_bool* c){
+void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,AudioTimbreDetail& timbre,const std::atomic_bool* c){
     constexpr std::array<double,31> centers{20,25,31.5,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000};
     d.centersHz=centers;
     std::array<double,32> edges{};
@@ -175,6 +258,9 @@ void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,const s
     const auto last=w.frames>n?w.frames-n:0;
     const auto windows=std::min<std::size_t>(192,1+last/std::max(1u,n/2));
     std::vector<double> fundamentals;
+    timbre.melUpperHz=std::min(8000.,w.rate*.5);
+    const auto melFilters=makeMelWeights(half,d.resolutionHz,timbre.melUpperHz);
+    std::optional<MelPowers> previousMel;double previousTime=0;
     for(std::size_t index=0;index<windows;++index){
         const auto start=windows>1?index*last/(windows-1):0;
         std::fill(frame.begin(),frame.end(),0.);
@@ -186,12 +272,13 @@ void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,const s
         }
         const auto sum=std::accumulate(frame.begin(),frame.end(),0.);
         // Ignore numerical dust/silent windows for the persistence statistic.
-        if(sum<double(n)*n*1e-14)continue;
+        if(sum<double(n)*n*1e-14){previousMel.reset();continue;}
         ++d.activeWindows;
         if(w.frames>=n&&sum>=double(n)*n*1e-7){
             ++tonal.sampledWindows;
-            collectTonalFrame(frame,d.resolutionHz,sum,tonal,fundamentals);
-        }
+            const auto pitchEvidence=collectTonalFrame(frame,d.resolutionHz,sum,tonal,fundamentals);
+            collectTimbreFrame(frame,d.resolutionHz,sum,pitchEvidence,melFilters,double(start)/w.rate,previousMel,previousTime,timbre);
+        }else previousMel.reset();
         const auto max=*std::max_element(frame.begin(),frame.end());
         unsigned lastMarked=0;
         for(unsigned k=1;k<=half;++k){
@@ -203,7 +290,7 @@ void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,const s
             }
         }
     }
-    finishTonal(tonal,fundamentals);
+    finishTonal(tonal,fundamentals);finishTimbre(timbre);
     const auto sum=std::accumulate(total.begin(),total.end(),0.);
     if(sum<=0)return;
     double accumulated=0,logSum=0,flatSum=0;unsigned flatCount=0;
@@ -464,7 +551,7 @@ AudioUnderstanding understandWav(std::span<const std::uint8_t> bytes,const std::
     if(a.rms>0)a.crestDb=20*std::log10(a.peak/a.rms);
     if(ll>0&&rr>0)a.stereoCorrelation=std::clamp(lr/std::sqrt(ll*rr),-1.,1.);
     if(ll+rr>0)a.sideFraction=std::clamp(side/(2*(ll+rr)),0.,1.);
-    spectrum(w,a,c);detailedSpectrum(w,a.spectral,a.tonal,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);advancedRhythm(dynamicEnv,dynamicHop,w.rate,double(w.frames)/w.rate,a.rhythmic,c);check(c);return a;
+    spectrum(w,a,c);detailedSpectrum(w,a.spectral,a.tonal,a.timbre,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);advancedRhythm(dynamicEnv,dynamicHop,w.rate,double(w.frames)/w.rate,a.rhythmic,c);instrumentFamilyHypothesis(a);check(c);return a;
 }
 AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std::atomic_bool* c){
     check(c);std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
@@ -474,6 +561,33 @@ AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std
     if(in.peek()!=std::char_traits<char>::eof())reject();
     return understandWav(bytes,c);
 }
+namespace {
+std::string timbreReport(const AudioTimbreDetail& t,bool fr,bool full){
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
+    s<<(fr?"Timbre et familles instrumentales":"Timbre and instrument families")<<": "
+        <<t.sampledWindows<<(fr?" fenêtres analysées":" analyzed windows");
+    if(t.sampledWindows){
+        s<<"\n"<<(fr?"Centroïde/largeur moyens":"Mean centroid/bandwidth")<<" "<<t.meanCentroidHz<<"/"<<t.meanBandwidthHz<<" Hz; "
+            <<(fr?"énergie étroite/fenêtres harmoniques riches":"narrow energy/rich harmonic windows")<<" "<<100*t.narrowEnergyFraction<<"/"<<100*t.richHarmonicFraction<<"%";
+        if(t.melWindows&&full){
+            s<<"\nMFCC c1-c12 (40-"<<t.melUpperHz<<" Hz; "<<t.melWindows<<" "<<(fr?"fenêtres":"windows")<<"):";
+            for(auto v:t.meanMfcc)s<<" "<<v;
+        }
+        if(t.meanMelChange)s<<"\n"<<(fr?"Changement Mel moyen":"Mean Mel change")<<" "<<100*(*t.meanMelChange)<<"% ("<<t.fluxPairs
+            <<(fr?" paires proches)":" nearby pairs)");
+    }
+    s<<"\n"<<(fr?"Famille candidate : ":"Candidate family: ");
+    if(!t.family)s<<(fr?"indéterminée":"undetermined");
+    else switch(*t.family){
+        case AudioInstrumentFamily::unpitchedPercussionLike:s<<(fr?"percussion non tonale possible":"possible unpitched percussion");break;
+        case AudioInstrumentFamily::pluckedOrStruckLike:s<<(fr?"source harmonique pincée/frappée possible":"possible plucked/struck harmonic source");break;
+        case AudioInstrumentFamily::sustainedHarmonicLike:s<<(fr?"source harmonique entretenue possible":"possible sustained harmonic source");break;
+    }
+    s<<"\n"<<(fr?"Heuristique acoustique, pas d’instrument identifié ni de probabilité calibrée.":"Acoustic heuristic, no identified instrument or calibrated probability.");
+    return s.str();
+}
+}
+std::string timbreUnderstandingSummary(const AudioTimbreDetail& t,bool fr){return timbreReport(t,fr,true);}
 std::string tonalUnderstandingSummary(const TonalDetail& t,bool fr){
     constexpr std::array<const char*,12> en{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
     constexpr std::array<const char*,12> french{"Do","Do#","Ré","Ré#","Mi","Fa","Fa#","Sol","Sol#","La","La#","Si"};
@@ -533,7 +647,8 @@ std::string spectralUnderstandingSummary(const SpectralDetail& d,bool fr){
     s<<"\n"<<(fr?"Les notes et timbres voulus peuvent produire ces pics. Comparer à l’écoute avec/sans EQ; aucune correction automatique.":"Intentional notes and timbres can cause peaks. Compare by ear with/without EQ; no automatic correction.");
     return s.str();
 }
-std::string audioUnderstandingSummary(const AudioUnderstanding& a,bool fr){
+namespace {
+std::string understandingReport(const AudioUnderstanding& a,bool fr,bool full){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
     s<<(fr?"Analyse audio mesurée":"Measured audio analysis")<<"\n"<<a.sampleRate<<" Hz / "<<a.bits<<" bit / "<<a.channels<<(fr?" canal(aux) / ":" channel(s) / ")<<double(a.frames)/std::max(1u,a.sampleRate)<<" s";
     auto db=[&](double v){if(v>0)s<<20*std::log10(v);else s<<"N/A (silence)";};
@@ -544,11 +659,13 @@ std::string audioUnderstandingSummary(const AudioUnderstanding& a,bool fr){
     s<<"\n"<<(fr?"Transitoires candidats":"Onset candidates")<<"="<<a.transients.size()<<"; BPM ";
     if(a.tempoBpm)s<<*a.tempoBpm<<" ("<<(fr?"régularité":"regularity")<<" "<<100*a.tempoConfidence<<"%)";else s<<(fr?"indéterminé":"undetermined");
     s<<"\n"<<(fr?"Tempo heuristique, ambiguïtés de subdivision possibles. Aucun genre, instrument ou tonalité certifié.":"Heuristic tempo, subdivision ambiguity possible. No certified genre, instrument or key.");
-    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr)<<"\n\n"<<dynamicUnderstandingSummary(a.dynamics,fr)<<"\n\n"<<rhythmicUnderstandingSummary(a.rhythmic,fr)<<"\n\n"<<tonalUnderstandingSummary(a.tonal,fr);
+    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr)<<"\n\n"<<dynamicUnderstandingSummary(a.dynamics,fr)<<"\n\n"<<rhythmicUnderstandingSummary(a.rhythmic,fr)<<"\n\n"<<tonalUnderstandingSummary(a.tonal,fr)<<"\n\n"<<timbreReport(a.timbre,fr,full);
     return s.str();
 }
+}
+std::string audioUnderstandingSummary(const AudioUnderstanding& a,bool fr){return understandingReport(a,fr,true);}
 std::string audioUnderstandingPrompt(const AudioUnderstanding& a,std::string_view goal,bool fr){
     if(goal.size()>1000||a.sampleRate<8000||a.channels<1||a.channels>2||a.frames==0)reject();
-    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no invented key or tempo, instrument, genre or source identity. Discuss only reported tonal candidates, not a confirmed key. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. Explain candidate pulse alignment, not confirmed beat, meter or swing. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+audioUnderstandingSummary(a,fr);
+    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no invented key, tempo, genre or source identity. Discuss only reported tonal and acoustic family candidates, never a confirmed key or instrument. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. Explain candidate pulse alignment, not confirmed beat, meter or swing. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+understandingReport(a,fr,false);
 }
 }

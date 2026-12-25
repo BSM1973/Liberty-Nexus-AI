@@ -531,10 +531,19 @@ int main(int argc,char** argv){
     if(tonal.keyCandidate&&(tonal.keyCandidate->pitchClass>=12||!std::isfinite(tonal.keyCandidate->score)||tonal.keyCandidate->score<.55||
        !std::isfinite(tonal.keyCandidate->margin)||tonal.keyCandidate->margin<.065))
         throw std::runtime_error("Tonal candidate outside bounds");
+    const auto& timbre=understood.timbre;
+    const auto unit=[](double x){return std::isfinite(x)&&x>=0&&x<=1+1e-10;};
+    if(timbre.sampledWindows!=tonal.sampledWindows||timbre.melWindows>timbre.sampledWindows||
+       timbre.fluxPairs>=std::max(1u,timbre.melWindows)||!unit(timbre.narrowEnergyFraction)||!unit(timbre.richHarmonicFraction)||
+       !std::isfinite(timbre.meanCentroidHz)||timbre.meanCentroidHz<=0||timbre.meanCentroidHz>24000||
+       !std::isfinite(timbre.meanBandwidthHz)||timbre.meanBandwidthHz<0||timbre.meanBandwidthHz>24000||
+       (timbre.meanMelChange.has_value()!=(timbre.fluxPairs>0))||(timbre.meanMelChange&&!unit(*timbre.meanMelChange)))
+        throw std::runtime_error("Timbre measurement mismatch");
+    for(double x:timbre.meanMfcc)if(!std::isfinite(x))throw std::runtime_error("Invalid Mel cepstral coefficient");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
-    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured spectral, dynamic, rhythmic and tonal evidence without inventing features.",false),"mix");
+    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured audio evidence, including timbre and tentative acoustic families, without inventing features.",false),"mix");
     understandingModel.reset();
     if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_PASS; frames="<<understood.frames<<" rms="<<understood.rms<<"\n"<<nexus::audioUnderstandingSummary(understood,false)<<"\n"<<interpretation<<"\n";
@@ -542,6 +551,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_TRANSIENT_DYNAMIC_PASS; windows="<<dynamics.windows<<" active="<<dynamics.activeWindows<<" range_db="<<dynamics.rangeDb<<" candidates="<<dynamics.onsetCandidates<<" complete_envelopes="<<dynamics.completeEvents<<"\n";
     std::cout<<"NEURAL_RHYTHMIC_AUDIO_INTELLIGENCE_PASS; onsets="<<rhythmic.onsetSeconds.size()<<" candidates="<<rhythmic.pulses.size()<<" density="<<rhythmic.eventsPerSecond<<"\n";
     std::cout<<"NEURAL_PITCH_TONAL_AUDIO_PASS; analyzed="<<tonal.sampledWindows<<" tonal="<<tonal.tonalWindows<<" fundamental="<<tonal.fundamentalWindows<<" chroma_sum="<<chromaTotal<<"\n";
+    std::cout<<"NEURAL_TIMBRE_INSTRUMENT_AUDIO_PASS; analyzed="<<timbre.sampledWindows<<" mel="<<timbre.melWindows<<" narrow="<<timbre.narrowEnergyFraction<<" rich="<<timbre.richHarmonicFraction<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

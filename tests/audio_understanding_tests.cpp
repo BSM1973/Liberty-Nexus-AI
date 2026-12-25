@@ -169,6 +169,41 @@ int main(){
     assert(between.tonal.stableFundamentalHz&&between.tonal.tonalWindows==0&&!between.tonal.keyCandidate);
     assert(audioUnderstandingPrompt(tuned,"Mix",false).find("Stable fundamental candidate")!=std::string::npos);
     assert(tonalUnderstandingSummary(triad.tonal,false).find("Key undetermined")!=std::string::npos);
+    // Timbre tests use nonmusical laboratory tones and noise bursts.
+    std::cout<<timbreUnderstandingSummary(harmonic.timbre,false)<<"\n"<<dynamicUnderstandingSummary(harmonic.dynamics,false)<<"\n"<<rhythmicUnderstandingSummary(harmonic.rhythmic,false)<<"\n";
+    assert(harmonic.timbre.family==AudioInstrumentFamily::sustainedHarmonicLike);
+    assert(harmonic.timbre.richHarmonicFraction>.9&&harmonic.timbre.narrowEnergyFraction>.9);
+    assert(!a.timbre.family&&!noise.timbre.family&&!silence.timbre.family);
+    assert(silence.timbre.sampledWindows==0&&silence.timbre.melWindows==0&&!silence.timbre.meanMelChange);
+    assert(a.timbre.melWindows==a.timbre.sampledWindows&&a.timbre.meanMelChange&&*a.timbre.meanMelChange<.01);
+    assert(a.timbre.meanBandwidthHz<20&&noise.timbre.meanBandwidthHz>1000);
+    assert(lowRate.timbre.melUpperHz==4000&&!lowRate.timbre.family);
+    auto testMfcc=[&](double amp){return understandWav(wav(rate,rate,1,32,3,[&](unsigned i,unsigned){
+        return amp*std::sin(2*3.141592653589793*997*i/rate);
+    }));};
+    const auto mfcc1=testMfcc(.3),mfcc2=testMfcc(.1);
+    for(unsigned k=0;k<12;++k)assert(std::abs(mfcc1.timbre.meanMfcc[k]-mfcc2.timbre.meanMfcc[k])<.001);
+    std::uint32_t burstRng=13579;
+    auto burst=understandWav(wav(rate,rate*4,1,16,1,[&](unsigned i,unsigned){
+        burstRng^=burstRng<<13;burstRng^=burstRng>>17;burstRng^=burstRng<<5;
+        const double t=double(i%24000)/rate;
+        return t>=.1&&t<.16?.4*(double(burstRng)/4294967295.*2-1):0.;
+    }));
+    auto pluck=understandWav(wav(rate,rate*4,1,16,1,[](unsigned i,unsigned){
+        const double t=double(i%24000)/rate-.05;
+        const double phase=2*3.141592653589793*220*i/rate;
+        double gain=0;
+        if(t>=0&&t<.015)gain=t/.015;
+        else if(t>=.015&&t<.06)gain=1;
+        else if(t>=.06&&t<.21)gain=(.21-t)/.15;
+        return gain*(.22*std::sin(phase)+.17*std::sin(2*phase)+.10*std::sin(3*phase));
+    }));
+    std::cout<<timbreUnderstandingSummary(harmonic.timbre,false)<<"\n"<<timbreUnderstandingSummary(burst.timbre,false)<<"\n"<<dynamicUnderstandingSummary(burst.dynamics,false)<<"\n"<<timbreUnderstandingSummary(pluck.timbre,false)<<"\n"<<dynamicUnderstandingSummary(pluck.dynamics,false)<<"\n";
+    assert(burst.timbre.family==AudioInstrumentFamily::unpitchedPercussionLike);
+    assert(pluck.timbre.family==AudioInstrumentFamily::pluckedOrStruckLike);
+    assert(audioUnderstandingSummary(pluck,false).find("MFCC c1-c12")!=std::string::npos);
+    assert(audioUnderstandingPrompt(pluck,"Mix",false).find("possible plucked/struck harmonic source")!=std::string::npos);
+    assert(audioUnderstandingPrompt(pluck,"Mix",false).find("MFCC c1-c12")==std::string::npos);
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
     assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
     for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){
