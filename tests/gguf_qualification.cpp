@@ -588,6 +588,11 @@ int main(int argc,char** argv){
     if(!fused.midiPresent||!fused.audioPresent||!fused.comparison||!fused.midiReference||
        fusedPrompt.find("Symbolic MIDI context")==std::string::npos||fusedPrompt.find("identity and synchronization not established")==std::string::npos)
         throw std::runtime_error("Multimodal context mismatch");
+    const auto fusion=nexus::fuseMultimodalContext(&context,&understood);
+    if(!fusion.midiBpm||fusion.audioPulses.size()>4||!fusion.recurringAudioGroups||!fusion.repeatedMidiWindows||
+       fusedPrompt.find("Advanced fusion (independent candidates)")==std::string::npos||
+       fusedPrompt.find("Recurrence (not comparable)")==std::string::npos)
+        throw std::runtime_error("Advanced fusion evidence mismatch");
     const auto interpretation=understandingModel->infer(fusedPrompt,"mix");
     const auto separationInterpretation=understandingModel->infer(nexus::sourceSeparationPrompt(separation,false),"mix");
     if(separationInterpretation.empty())throw std::runtime_error("No separation interpretation");
@@ -604,6 +609,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_AUDIO_CONTEXT_INTERPRETATION_PASS; active_sections="<<interpretedContext.activeSections<<" recurring_groups="<<interpretedContext.recurringGroups<<"\n"<<nexus::audioContextSummary(understood,reference,false)<<"\n";
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_FINAL_LOCK_PASS; evidence_validated=1 separation_validated=1 interpretation_unverified=1\n";
     std::cout<<"NEURAL_MULTIMODAL_INTELLIGENCE_PASS; modalities=text,midi,measured_audio interpretation_unverified=1\n";
+    std::cout<<"NEURAL_MULTIMODAL_CONTEXT_FUSION_PASS; independent_candidates=1\n"<<nexus::contextFusionSummary(fusion,false)<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
