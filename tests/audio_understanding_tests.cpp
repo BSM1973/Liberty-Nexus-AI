@@ -317,6 +317,30 @@ int main(){
     assert(audioContextPrompt(evidence,ref,"Explain",false).find("MIDI 120.00 BPM")!=std::string::npos);
     assert(audioContextPrompt(aba,{},"Mix",true).find("Aucune référence MIDI")!=std::string::npos);
     rejects([&]{audioContextPrompt(a,{},std::string(1001,'x'));});
+    // Final software gate: fail closed on invalid aggregate results or fabricated stem metadata.
+    for(const auto* v:std::array<const AudioUnderstanding*,7>{&a,&silence,&tiny,&pulse,&aba,&highRate,&lowRate})validateAudioUnderstanding(*v);
+    auto invalidEvidence=a;invalidEvidence.structure.segments[0].endFrame--;
+    rejects([&]{validateAudioUnderstanding(invalidEvidence);});
+    invalidEvidence=a;invalidEvidence.tonal.keyCandidate=AudioTonalCandidate{12,false,.8,.1};
+    rejects([&]{validateAudioUnderstanding(invalidEvidence);});
+    invalidEvidence=a;invalidEvidence.spectral.energyFractions[0]=std::numeric_limits<double>::quiet_NaN();
+    rejects([&]{validateAudioUnderstanding(invalidEvidence);});
+    invalidEvidence=a;invalidEvidence.rms=a.peak+1;
+    rejects([&]{validateAudioUnderstanding(invalidEvidence);});
+    validateAudioSeparation(mixSeparation);validateAudioSeparation(silentSeparation);
+    auto badStorage=mixSeparation;badStorage.rms[0]+=1;
+    rejects([&]{validateAudioSeparation(badStorage);});
+    badStorage=mixSeparation;badStorage.inputRms+=1;
+    rejects([&]{exportSeparatedAudio(badStorage,sepParent);});
+    badStorage=mixSeparation;badStorage.wav[0][58]=0;badStorage.wav[0][59]=0;
+    badStorage.wav[0][60]=0xc0;badStorage.wav[0][61]=0x7f; // float NaN
+    rejects([&]{exportSeparatedAudio(badStorage,sepParent);});
+    assert(!std::filesystem::exists(sepParent/"Nexus-Separation-3"));
+    bool exportCancelled=false;
+    try{exportSeparatedAudio(mixSeparation,sepParent,&canceledSeparation);}catch(const std::runtime_error&){exportCancelled=true;}
+    assert(exportCancelled&&!std::filesystem::exists(sepParent/"Nexus-Separation-3"));
+    rejects([&]{understandWavFile(sepParent);});
+    rejects([&]{separateWavFile(sepParent);});
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
     assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
     for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){

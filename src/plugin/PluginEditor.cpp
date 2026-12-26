@@ -80,7 +80,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL CONTEXT & INTERPRETATION / v0.6.8",juce::dontSendNotification);
+    subtitle_.setText("NEURAL AUDIO UNDERSTANDING LOCK / v0.6.9",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -242,12 +242,12 @@ void NexusEditor::understandAudio(){
         safe->worker_=std::thread([safe,file,id,modelPath,goal,fr,reference,cancelled=safe->cancelled_]{
             std::string report;bool ok=false;
             try{
+                auto lease=nexus::sharedScheduler().acquire(0,cancelled);
                 const auto measured=nexus::understandWavFile(file,cancelled.get());
                 report=nexus::audioUnderstandingSummary(measured,fr)+"\n\n"+nexus::audioContextSummary(measured,reference,fr);ok=true;
 #ifdef NEXUS_HAS_LLAMA
                 if(modelPath){
                     try{
-                        auto lease=nexus::sharedScheduler().acquire(0,cancelled);
                         auto model=nexus::makeGgufModel(cancelled,{},nexus::ComputeMode::automatic,256);
                         model->load(*modelPath);
                         const auto advice=model->infer(nexus::audioContextPrompt(measured,reference,goal,fr),id);
@@ -292,13 +292,13 @@ void NexusEditor::separateAudio(){
                 safe->worker_=std::thread([safe,file,parent,fr,id,modelPath,cancelled=safe->cancelled_]{
                     std::string report;bool ok=false;
                     try{
+                        auto lease=nexus::sharedScheduler().acquire(0,cancelled);
                         const auto result=nexus::separateWavFile(file,cancelled.get());
                         const auto folder=nexus::exportSeparatedAudio(result,parent,cancelled.get());
                         report=nexus::sourceSeparationSummary(result,fr)+"\n"+pathText(folder).toStdString();ok=true;
 #ifdef NEXUS_HAS_LLAMA
                         if(modelPath&&!cancelled->load()){
                             try{
-                                auto lease=nexus::sharedScheduler().acquire(0,cancelled);
                                 auto model=nexus::makeGgufModel(cancelled,{},nexus::ComputeMode::automatic,128);
                                 model->load(*modelPath);
                                 report+=fr?"\n\nInterprétation du modèle (non vérifiée) :\n":"\n\nModel interpretation (unverified):\n";

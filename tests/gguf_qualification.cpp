@@ -493,6 +493,7 @@ int main(int argc,char** argv){
     if(understood.frames!=corrected.mix.frames||understood.sampleRate!=48000||
         std::abs(understood.rms-corrected.mix.rms)>1e-10||understood.channels!=2)
         throw std::runtime_error("Audio understanding measurement mismatch");
+    nexus::validateAudioUnderstanding(understood);
     const auto& spectral=understood.spectral;
     double bandTotal=spectral.outsideFraction;
     for(auto fraction:spectral.energyFractions){if(!std::isfinite(fraction)||fraction<0||fraction>1)throw std::runtime_error("Spectral band invalid");bandTotal+=fraction;}
@@ -566,6 +567,7 @@ int main(int argc,char** argv){
     auto setU32=[&](unsigned pos,std::uint32_t value){for(unsigned k=0;k<4;++k)excerpt[pos+k]=static_cast<std::uint8_t>(value>>(8*k));};
     setU32(4,36+4*excerptFrames);setU32(40,4*excerptFrames);
     const auto separation=nexus::separateWav(excerpt,cancel.get());
+    nexus::validateAudioSeparation(separation,cancel.get());
     if(separation.frames!=excerptFrames||separation.channels!=2||separation.sampleRate!=48000||
        !std::isfinite(separation.maxReconstructionError)||separation.maxReconstructionError>1e-6||separation.inputRms<=0)
         throw std::runtime_error("DSP separation reconstruction mismatch");
@@ -594,6 +596,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_SOURCE_SEPARATION_AUDIO_PASS; frames="<<separation.frames<<" reconstruction_error="<<separation.maxReconstructionError<<"\n"<<separationInterpretation<<"\n";
     std::cout<<"NEURAL_AUDIO_STRUCTURE_SEGMENTATION_PASS; segments="<<structure.segments.size()<<" covered_frames="<<cursor<<" resolution_s="<<structure.resolutionSeconds<<"\n";
     std::cout<<"NEURAL_AUDIO_CONTEXT_INTERPRETATION_PASS; active_sections="<<interpretedContext.activeSections<<" recurring_groups="<<interpretedContext.recurringGroups<<"\n"<<nexus::audioContextSummary(understood,reference,false)<<"\n";
+    std::cout<<"NEURAL_AUDIO_UNDERSTANDING_FINAL_LOCK_PASS; evidence_validated=1 separation_validated=1 interpretation_unverified=1\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

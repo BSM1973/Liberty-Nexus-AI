@@ -90,6 +90,8 @@ struct AudioUnderstanding {
     std::optional<double> tempoBpm;
     double tempoConfidence=0;
 };
+// Software integrity gate; does not certify semantic or perceptual accuracy.
+void validateAudioUnderstanding(const AudioUnderstanding&);
 // Context comparison uses independent aggregate evidence, never alignment or identity.
 struct MusicalContext;
 struct AudioContextReference {
@@ -119,6 +121,8 @@ struct AudioSeparationResult {
     std::array<double,3> rms{};
     double inputRms=0, maxReconstructionError=0;
 };
+// Revalidates stem bytes, RMS and recombined RMS without claiming source isolation.
+void validateAudioSeparation(const AudioSeparationResult&,const std::atomic_bool* cancelled=nullptr);
 AudioSeparationResult separateWav(std::span<const std::uint8_t>,const std::atomic_bool* cancelled=nullptr);
 AudioSeparationResult separateWavFile(const std::filesystem::path&,const std::atomic_bool* cancelled=nullptr);
 std::filesystem::path exportSeparatedAudio(const AudioSeparationResult&,const std::filesystem::path& parent,const std::atomic_bool* cancelled=nullptr);

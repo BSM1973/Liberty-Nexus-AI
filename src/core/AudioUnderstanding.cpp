@@ -660,10 +660,77 @@ AudioUnderstanding understandWav(std::span<const std::uint8_t> bytes,const std::
     if(ll>0&&rr>0)a.stereoCorrelation=std::clamp(lr/std::sqrt(ll*rr),-1.,1.);
     if(ll+rr>0)a.sideFraction=std::clamp(side/(2*(ll+rr)),0.,1.);
     std::vector<StructureSnapshot> snapshots;
-    spectrum(w,a,c);detailedSpectrum(w,a.spectral,a.tonal,a.timbre,snapshots,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);advancedRhythm(dynamicEnv,dynamicHop,w.rate,double(w.frames)/w.rate,a.rhythmic,c);instrumentFamilyHypothesis(a);analyzeStructure(structureBlocks,snapshots,dynamicEnv,dynamicHop,w.rate,w.channels,w.frames,a.structure,c);check(c);return a;
+    spectrum(w,a,c);detailedSpectrum(w,a.spectral,a.tonal,a.timbre,snapshots,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);advancedRhythm(dynamicEnv,dynamicHop,w.rate,double(w.frames)/w.rate,a.rhythmic,c);instrumentFamilyHypothesis(a);analyzeStructure(structureBlocks,snapshots,dynamicEnv,dynamicHop,w.rate,w.channels,w.frames,a.structure,c);check(c);validateAudioUnderstanding(a);return a;
+}
+void validateAudioUnderstanding(const AudioUnderstanding& a){
+    auto require=[](bool ok){if(!ok)throw std::invalid_argument("Invalid audio understanding evidence");};
+    auto finite=[](double x){return std::isfinite(x);};
+    auto unit=[&](double x){return finite(x)&&x>=0&&x<=1+1e-9;};
+    auto nonnegative=[&](double x){return finite(x)&&x>=0;};
+    auto normalized=[&](const auto& values,double outside,bool active){
+        double total=outside;require(unit(outside));
+        for(auto x:values){require(unit(x));total+=x;}
+        require(std::abs(total-(active?1.:0.))<1e-8);
+    };
+    require(a.sampleRate>=8000&&a.sampleRate<=192000&&a.channels>=1&&a.channels<=2&&
+        (a.bits==16||a.bits==24||a.bits==32)&&a.frames>0&&a.frames<=std::uint64_t(a.sampleRate)*audioUnderstandingMaxSeconds);
+    require(nonnegative(a.peak)&&a.peak<=16&&nonnegative(a.rms)&&a.rms<=a.peak+1e-9&&
+        finite(a.crestDb)&&finite(a.dc)&&std::abs(a.dc)<=a.peak+1e-9&&finite(a.stereoCorrelation)&&
+        std::abs(a.stereoCorrelation)<=1+1e-9&&unit(a.sideFraction)&&a.clippedSamples<=a.frames*a.channels);
+    const auto legacySum=std::accumulate(a.bands.begin(),a.bands.end(),0.);
+    normalized(a.bands,0,legacySum>0);
+    const auto& s=a.spectral;
+    require(s.fftSize>=2048&&s.fftSize<=32768&&std::has_single_bit(s.fftSize)&&s.activeWindows<=192&&
+        finite(s.resolutionHz)&&s.resolutionHz>0&&nonnegative(s.centroidHz)&&s.centroidHz<=a.sampleRate*.5+1e-6&&
+        nonnegative(s.rolloff85Hz)&&s.rolloff85Hz<=a.sampleRate*.5&&unit(s.flatness)&&s.peaks.size()<=6);
+    normalized(s.energyFractions,s.outsideFraction,s.activeWindows>0);
+    for(const auto& p:s.peaks)require(finite(p.hz)&&p.hz>0&&p.hz<=a.sampleRate*.5&&finite(p.prominenceDb)&&
+        unit(p.persistence)&&unit(p.energyFraction)&&finite(p.auditionCutDb)&&p.auditionCutDb<=0);
+    const auto& d=a.dynamics;
+    require(d.windows==a.frames/std::max(1u,a.sampleRate/200)&&d.activeWindows<=d.windows&&unit(d.activeFraction)&&
+        finite(d.windowMs)&&d.windowMs>0&&finite(d.p10Dbfs)&&finite(d.p50Dbfs)&&finite(d.p95Dbfs)&&
+        d.p10Dbfs<=d.p50Dbfs&&d.p50Dbfs<=d.p95Dbfs&&nonnegative(d.rangeDb));
+    for(auto x:{d.attackMs,d.sustainMs,d.releaseMs})require(!x||nonnegative(*x));
+    if(d.compression){const auto& p=*d.compression;require(finite(p.thresholdDbfs)&&p.thresholdDbfs>=-60&&p.thresholdDbfs<=-3&&
+        finite(p.ratio)&&p.ratio>=1.5&&p.ratio<=2&&nonnegative(p.attackMs)&&nonnegative(p.releaseMs));}
+    const auto duration=double(a.frames)/a.sampleRate;
+    auto times=[&](const auto& v){
+        require(v.size()<=24000&&std::is_sorted(v.begin(),v.end()));
+        for(auto x:v)require(nonnegative(x)&&x<duration);
+    };
+    times(a.transients);times(a.rhythmic.onsetSeconds);
+    require(unit(a.tempoConfidence)&&(!a.tempoBpm||(finite(*a.tempoBpm)&&*a.tempoBpm>0))&&
+        a.rhythmic.pulses.size()<=3&&nonnegative(a.rhythmic.eventsPerSecond)&&nonnegative(a.rhythmic.resolutionMs));
+    for(auto x:{a.rhythmic.medianIntervalMs,a.rhythmic.intervalMadMs,a.rhythmic.alternatingRatio})require(!x||nonnegative(*x));
+    for(const auto& p:a.rhythmic.pulses)require(finite(p.bpm)&&p.bpm>=40-1e-8&&p.bpm<=240+1e-8&&
+        unit(p.alignment)&&unit(p.occupancy)&&nonnegative(p.phaseSeconds)&&p.phaseSeconds<=60/p.bpm+1e-9&&nonnegative(p.medianErrorMs));
+    const auto& t=a.tonal;
+    require(t.sampledWindows<=s.activeWindows&&t.tonalWindows<=t.sampledWindows&&t.fundamentalWindows<=t.sampledWindows&&
+        t.stableFundamentalHz.has_value()==t.stableFundamentalCents.has_value());
+    normalized(t.pitchClassEnergy,0,t.tonalWindows>0);
+    if(t.stableFundamentalHz)require(finite(*t.stableFundamentalHz)&&*t.stableFundamentalHz>0&&finite(*t.stableFundamentalCents)&&std::abs(*t.stableFundamentalCents)<=50+1e-9);
+    if(t.keyCandidate)require(t.keyCandidate->pitchClass<12&&finite(t.keyCandidate->score)&&finite(t.keyCandidate->margin));
+    const auto& m=a.timbre;
+    require(m.sampledWindows==t.sampledWindows&&m.melWindows<=m.sampledWindows&&m.fluxPairs<std::max(1u,m.melWindows)&&
+        nonnegative(m.meanCentroidHz)&&nonnegative(m.meanBandwidthHz)&&nonnegative(m.melUpperHz)&&
+        unit(m.narrowEnergyFraction)&&unit(m.richHarmonicFraction)&&m.meanMelChange.has_value()==(m.fluxPairs>0)&&
+        (!m.meanMelChange||unit(*m.meanMelChange)));
+    for(auto x:m.meanMfcc)require(finite(x));
+    const auto& st=a.structure;
+    require(st.blockCount>0&&st.blockCount<=160&&st.segments.size()>0&&st.segments.size()<=32&&
+        st.segments.size()<=st.blockCount&&finite(st.resolutionSeconds)&&st.resolutionSeconds>0&&st.spectralWindows==t.sampledWindows);
+    std::uint64_t end=0;double energy=0;unsigned snapshots=0;
+    for(const auto& p:st.segments){
+        require(p.startFrame==end&&p.endFrame>end&&p.endFrame<=a.frames&&nonnegative(p.rms)&&p.rms<=a.peak+1e-9&&
+            unit(p.activeFraction)&&unit(p.changeScore)&&p.similarityGroup>0&&p.similarityGroup<=st.segments.size()&&
+            p.spectralWindows<=st.spectralWindows&&p.quietLike==(p.activeFraction<.05));
+        energy+=p.rms*p.rms*(p.endFrame-end);end=p.endFrame;snapshots+=p.spectralWindows;
+    }
+    require(end==a.frames&&snapshots==st.spectralWindows&&std::abs(std::sqrt(energy/a.frames)-a.rms)<=1e-8*std::max(1.,a.rms));
 }
 AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std::atomic_bool* c){
-    check(c);std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
+    check(c);if(!std::filesystem::is_regular_file(path))reject();
+    std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
     const auto size=in.tellg();if(size<44||size>static_cast<std::streamoff>(audioUnderstandingMaxBytes))reject();
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));in.seekg(0);
     for(std::size_t p=0;p<bytes.size();){check(c);const auto n=std::min<std::size_t>(65536,bytes.size()-p);if(!in.read(reinterpret_cast<char*>(bytes.data()+p),static_cast<std::streamsize>(n)))reject();p+=n;}
@@ -773,7 +840,8 @@ AudioSeparationResult separateWav(std::span<const std::uint8_t> bytes,const std:
     check(c);return out;
 }
 AudioSeparationResult separateWavFile(const std::filesystem::path& path,const std::atomic_bool* c){
-    check(c);std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
+    check(c);if(!std::filesystem::is_regular_file(path))reject();
+    std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
     const auto size=in.tellg();if(size<44||size>static_cast<std::streamoff>(audioSeparationMaxSamples*4+1024*1024))reject();
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));in.seekg(0);
     for(std::size_t p=0;p<bytes.size();){check(c);const auto n=std::min<std::size_t>(65536,bytes.size()-p);if(!in.read(reinterpret_cast<char*>(bytes.data()+p),static_cast<std::streamsize>(n)))reject();p+=n;}
@@ -792,12 +860,38 @@ std::string sourceSeparationSummary(const AudioSeparationResult& s,bool fr){
 std::string sourceSeparationPrompt(const AudioSeparationResult& s,bool fr){
     return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Explain only these measured DSP separation results and audition limitations; no confirmed instrument or vocal identity, no isolation-quality claim from reconstruction, no transcription.\n"+sourceSeparationSummary(s,fr);
 }
+void validateAudioSeparation(const AudioSeparationResult& s,const std::atomic_bool* c){
+    check(c);
+    auto require=[](bool ok){if(!ok)throw std::invalid_argument("Invalid separation evidence");};
+    auto nonnegative=[](double x){return std::isfinite(x)&&x>=0;};
+    require(s.frames>0&&s.channels>=1&&s.channels<=2&&s.sampleRate>=8000&&s.sampleRate<=192000&&
+        s.frames<=std::uint64_t(s.sampleRate)*audioSeparationMaxSeconds&&s.frames*s.channels<=audioSeparationMaxSamples&&
+        s.fftSize>=512&&s.fftSize<=8192&&std::has_single_bit(s.fftSize)&&nonnegative(s.inputRms)&&s.inputRms<=16&&
+        nonnegative(s.maxReconstructionError)&&s.maxReconstructionError<=1e-5);
+    std::array<Wave,3> waves;
+    for(unsigned k=0;k<3;++k){
+        waves[k]=parse(s.wav[k],c);const auto& w=waves[k];
+        require(w.rate==s.sampleRate&&w.channels==s.channels&&w.frames==s.frames&&w.format==3&&nonnegative(s.rms[k]));
+    }
+    const auto samples=s.frames*s.channels;
+    std::array<double,3> energy{};double combinedEnergy=0;
+    for(std::size_t i=0;i<samples;++i){
+        if((i&4095u)==0)check(c);
+        double combined=0;
+        for(unsigned k=0;k<3;++k){
+            const auto v=double(std::bit_cast<float>(std::uint32_t(le(waves[k].pcm,i*4,4))));
+            require(std::isfinite(v));energy[k]+=v*v;combined+=v;
+        }
+        combinedEnergy+=combined*combined;
+    }
+    for(unsigned k=0;k<3;++k)require(std::abs(std::sqrt(energy[k]/samples)-s.rms[k])<=1e-8*std::max(1.,s.rms[k]));
+    require(std::abs(std::sqrt(combinedEnergy/samples)-s.inputRms)<=s.maxReconstructionError+1e-8*std::max(1.,s.inputRms));
+    check(c);
+}
 std::filesystem::path exportSeparatedAudio(const AudioSeparationResult& s,const std::filesystem::path& parent,const std::atomic_bool* c){
     check(c);
-    if(!std::filesystem::is_directory(parent)||!s.frames||s.channels<1||s.channels>2||
-       s.sampleRate<8000||s.sampleRate>192000||s.frames>std::uint64_t(s.sampleRate)*audioSeparationMaxSeconds||
-       s.frames*s.channels>audioSeparationMaxSamples)throw std::invalid_argument("Invalid separation export");
-    for(const auto& b:s.wav){const auto w=parse(b,c);if(w.rate!=s.sampleRate||w.channels!=s.channels||w.frames!=s.frames||w.format!=3)throw std::invalid_argument("Invalid separated WAV");}
+    if(!std::filesystem::is_directory(parent))throw std::invalid_argument("Invalid separation export directory");
+    validateAudioSeparation(s,c);
     std::filesystem::path folder;
     for(unsigned n=1;n<=9999;++n){
         check(c);const auto candidate=parent/("Nexus-Separation-"+std::to_string(n));std::error_code ec;
@@ -861,7 +955,7 @@ std::string tonalUnderstandingSummary(const TonalDetail& t,bool fr){
         s<<"\n"<<(fr?"Classes de hauteur % (harmoniques incluses)":"Pitch classes % (harmonics included)")<<":";
         for(unsigned k=0;k<12;++k)s<<" "<<names[k]<<"="<<100*t.pitchClassEnergy[k];
     }
-    if(t.keyCandidate){const auto& k=*t.keyCandidate;s<<"\n"<<(fr?"Tonalité candidate":"Key candidate")<<" "<<names[k.pitchClass]<<" "
+    if(t.keyCandidate&&t.keyCandidate->pitchClass<12){const auto& k=*t.keyCandidate;s<<"\n"<<(fr?"Tonalité candidate":"Key candidate")<<" "<<names[k.pitchClass]<<" "
         <<(k.minor?(fr?"mineur":"minor"):(fr?"majeur":"major"))<<"; score "<<k.score<<"; "<<(fr?"marge":"margin")<<" "<<k.margin;}
     else s<<"\n"<<(fr?"Tonalité indéterminée.":"Key undetermined.");
     s<<"\n"<<(fr?"Estimations spectrales, pas de transcription ni de tonalité certifiée.":"Spectral estimates, not transcription or certified key.");
