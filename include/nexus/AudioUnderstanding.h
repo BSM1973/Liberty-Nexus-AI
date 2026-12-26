@@ -64,6 +64,17 @@ struct AudioTimbreDetail {
     std::optional<double> meanMelChange;
     std::optional<AudioInstrumentFamily> family;
 };
+struct AudioStructureSegment {
+    std::uint64_t startFrame=0,endFrame=0; // half-open, contiguous source frame indices
+    double rms=0,activeFraction=0,changeScore=0;
+    unsigned similarityGroup=0,spectralWindows=0;
+    bool quietLike=false;
+};
+struct AudioStructureDetail {
+    double resolutionSeconds=0;
+    unsigned blockCount=0,spectralWindows=0;
+    std::vector<AudioStructureSegment> segments;
+};
 struct AudioUnderstanding {
     unsigned sampleRate=0, channels=0, bits=0;
     std::uint64_t frames=0, clippedSamples=0;
@@ -74,6 +85,7 @@ struct AudioUnderstanding {
     RhythmicDetail rhythmic;
     TonalDetail tonal;
     AudioTimbreDetail timbre;
+    AudioStructureDetail structure;
     std::vector<double> transients;
     std::optional<double> tempoBpm;
     double tempoConfidence=0;
@@ -97,6 +109,7 @@ std::string sourceSeparationPrompt(const AudioSeparationResult&,bool french=true
 // Local RIFF/WAVE PCM16/24/32 or IEEE float32, mono/stereo only; never writes input.
 AudioUnderstanding understandWav(std::span<const std::uint8_t>,const std::atomic_bool* cancelled=nullptr);
 AudioUnderstanding understandWavFile(const std::filesystem::path&,const std::atomic_bool* cancelled=nullptr);
+std::string structureUnderstandingSummary(const AudioStructureDetail&,unsigned sampleRate,bool french=true);
 std::string timbreUnderstandingSummary(const AudioTimbreDetail&,bool french=true);
 std::string tonalUnderstandingSummary(const TonalDetail&,bool french=true);
 std::string rhythmicUnderstandingSummary(const RhythmicDetail&,bool french=true);

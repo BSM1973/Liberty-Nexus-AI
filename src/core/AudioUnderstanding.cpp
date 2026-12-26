@@ -167,6 +167,7 @@ void finishTonal(TonalDetail& t,std::vector<double>& fundamentals){
 constexpr unsigned melBands=24;
 struct MelWeight{unsigned index=0;double weight=0;};
 using MelPowers=std::array<double,melBands>;
+struct StructureSnapshot {double time=0;std::array<double,melBands+1> power{};};
 using MelWeights=std::vector<std::array<MelWeight,2>>;
 MelWeights makeMelWeights(unsigned half,double resolution,double upper){
     std::array<double,melBands+2> edge{};
@@ -188,7 +189,7 @@ MelWeights makeMelWeights(unsigned half,double resolution,double upper){
 void collectTimbreFrame(const std::vector<double>& frame,double resolution,double sum,
                         const TimbreFrameEvidence& evidence,const MelWeights& filters,
                         double startSeconds,std::optional<MelPowers>& previous,double& previousTime,
-                        AudioTimbreDetail& t){
+                        AudioTimbreDetail& t,StructureSnapshot& snapshot){
     ++t.sampledWindows;t.narrowEnergyFraction+=evidence.narrowFraction;
     if(evidence.richHarmonic)t.richHarmonicFraction+=1;
     double centroid=0,second=0;
@@ -201,6 +202,10 @@ void collectTimbreFrame(const std::vector<double>& frame,double resolution,doubl
     t.meanCentroidHz+=centroid;
     t.meanBandwidthHz+=std::sqrt(std::max(0.,second-centroid*centroid));
     const auto melSum=std::accumulate(mel.begin(),mel.end(),0.);
+    for(unsigned k=0;k<melBands;++k)snapshot.power[k]=mel[k];
+    snapshot.power.back()=std::max(0.,1.-melSum);
+    const auto shapeSum=std::accumulate(snapshot.power.begin(),snapshot.power.end(),0.);
+    if(shapeSum>0)for(auto& x:snapshot.power)x/=shapeSum;
     if(melSum<.05){previous.reset();return;}
     ++t.melWindows;
     for(auto& x:mel)x/=melSum;
@@ -242,7 +247,7 @@ void instrumentFamilyHypothesis(AudioUnderstanding& a){
 }
 // Bounded high-resolution Welch-style estimate. Channel powers are added
 // rather than summing waveforms, so antiphase signals retain their energy.
-void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,AudioTimbreDetail& timbre,const std::atomic_bool* c){
+void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,AudioTimbreDetail& timbre,std::vector<StructureSnapshot>& snapshots,const std::atomic_bool* c){
     constexpr std::array<double,31> centers{20,25,31.5,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000};
     d.centersHz=centers;
     std::array<double,32> edges{};
@@ -278,7 +283,9 @@ void detailedSpectrum(const Wave& w,SpectralDetail& d,TonalDetail& tonal,AudioTi
         if(w.frames>=n&&sum>=double(n)*n*1e-7){
             ++tonal.sampledWindows;
             const auto pitchEvidence=collectTonalFrame(frame,d.resolutionHz,sum,tonal,fundamentals);
-            collectTimbreFrame(frame,d.resolutionHz,sum,pitchEvidence,melFilters,double(start)/w.rate,previousMel,previousTime,timbre);
+            StructureSnapshot snapshot;snapshot.time=(double(start)+n*.5)/w.rate;
+            collectTimbreFrame(frame,d.resolutionHz,sum,pitchEvidence,melFilters,double(start)/w.rate,previousMel,previousTime,timbre,snapshot);
+            snapshots.push_back(snapshot);
         }else previousMel.reset();
         const auto max=*std::max_element(frame.begin(),frame.end());
         unsigned lastMarked=0;
@@ -511,6 +518,99 @@ void advancedRhythm(const std::vector<double>& env,unsigned hop,unsigned rate,do
     }
     check(c);
 }
+// Coarse acoustic structure: compare neighboring block aggregates and group
+// acoustically similar sections without inventing verse/chorus or transcription.
+struct StructureBlock {
+    double energy=0,active=0;
+    unsigned envelopeWindows=0,spectralWindows=0;
+    std::uint64_t frames=0;
+    std::array<double,melBands+1> shape{};
+};
+struct StructureFeature {
+    double rms=0,activity=0;
+    unsigned spectralWindows=0;
+    std::array<double,melBands+1> shape{};
+};
+StructureFeature aggregateStructure(const std::vector<StructureBlock>& blocks,unsigned first,unsigned end,unsigned channels){
+    StructureFeature f;double energy=0,active=0;std::uint64_t frames=0;unsigned env=0;
+    for(unsigned k=first;k<end;++k){
+        const auto& b=blocks[k];energy+=b.energy;frames+=b.frames;active+=b.active;env+=b.envelopeWindows;
+        f.spectralWindows+=b.spectralWindows;
+        for(unsigned j=0;j<f.shape.size();++j)f.shape[j]+=b.shape[j];
+    }
+    f.rms=frames?std::sqrt(energy/(double(frames)*channels)):0;
+    f.activity=env?active/env:(f.rms>=std::pow(10.,-70./20)?1.:0.);
+    if(f.spectralWindows)for(auto& x:f.shape)x/=f.spectralWindows;
+    return f;
+}
+double spectralDistance(const StructureFeature& a,const StructureFeature& b){
+    double distance=0;for(unsigned k=0;k<a.shape.size();++k)distance+=std::abs(a.shape[k]-b.shape[k]);
+    return std::clamp(.5*distance,0.,1.);
+}
+double levelDistance(const StructureFeature& a,const StructureFeature& b){
+    return std::abs(20*std::log10(std::max(a.rms,1e-5)/std::max(b.rms,1e-5)));
+}
+double structureChange(const StructureFeature& a,const StructureFeature& b){
+    if((a.activity<.05&&b.activity>.65)||(b.activity<.05&&a.activity>.65))return 1.;
+    const double level=std::min(1.,levelDistance(a,b)/18.);
+    const double activity=std::abs(a.activity-b.activity);
+    const double spectrum=a.spectralWindows&&b.spectralWindows?spectralDistance(a,b):0.;
+    return std::clamp(.60*spectrum+.32*level+.08*activity,0.,1.);
+}
+void analyzeStructure(std::vector<StructureBlock>& blocks,const std::vector<StructureSnapshot>& snapshots,
+                      const std::vector<double>& env,unsigned hop,unsigned rate,unsigned channels,
+                      std::uint64_t frames,AudioStructureDetail& out,const std::atomic_bool* c){
+    check(c);
+    const auto count=static_cast<unsigned>(blocks.size());
+    const double duration=double(frames)/rate;
+    out.blockCount=count;out.resolutionSeconds=duration/count;out.spectralWindows=static_cast<unsigned>(snapshots.size());
+    const auto peak=env.empty()?0.:*std::max_element(env.begin(),env.end());
+    const double floor=std::max(std::pow(10.,-70./20),peak*.01);
+    auto blockAt=[&](double t){return std::min(count-1,static_cast<unsigned>(std::max(0.,t)*count/duration));};
+    for(std::size_t k=0;k<env.size();++k){
+        if((k&1023u)==0)check(c);
+        auto& b=blocks[blockAt((k+.5)*hop/rate)];++b.envelopeWindows;if(env[k]>=floor)++b.active;
+    }
+    for(const auto& snap:snapshots){
+        auto& b=blocks[blockAt(snap.time)];++b.spectralWindows;
+        for(unsigned k=0;k<b.shape.size();++k)b.shape[k]+=snap.power[k];
+    }
+    // Compare one block on each side and two-block aggregates. The former
+    // locates the boundary; the latter rejects isolated short excursions.
+    struct Boundary{unsigned index;double score;};
+    std::vector<Boundary> candidates;
+    for(unsigned k=2;k+2<=count;++k){
+        check(c);
+        const auto l=aggregateStructure(blocks,k-1,k,channels),r=aggregateStructure(blocks,k,k+1,channels);
+        const auto wideL=aggregateStructure(blocks,k-2,k,channels),wideR=aggregateStructure(blocks,k,k+2,channels);
+        const auto score=structureChange(l,r),wide=structureChange(wideL,wideR);
+        if(score>=.28&&wide>=.25)candidates.push_back({k,.6*score+.4*wide});
+    }
+    std::sort(candidates.begin(),candidates.end(),[](auto a,auto b){return a.score==b.score?a.index<b.index:a.score>b.score;});
+    std::vector<Boundary> chosen{{0,0},{count,0}};
+    for(auto b:candidates){
+        if(chosen.size()>=33)break;
+        if(std::none_of(chosen.begin(),chosen.end(),[&](auto x){return std::abs(int(x.index)-int(b.index))<2;}))chosen.push_back(b);
+    }
+    std::sort(chosen.begin(),chosen.end(),[](auto a,auto b){return a.index<b.index;});
+    std::vector<StructureFeature> representatives;
+    for(unsigned k=0;k+1<chosen.size();++k){
+        check(c);const auto first=chosen[k].index,end=chosen[k+1].index;
+        const auto f=aggregateStructure(blocks,first,end,channels);
+        const bool quiet=f.activity<.05;
+        unsigned group=0;double best=1e9;
+        for(unsigned j=0;j<representatives.size();++j){
+            const auto& ref=representatives[j];
+            if(quiet&&ref.activity<.05){group=j+1;break;}
+            if(quiet||ref.activity<.05||!f.spectralWindows||!ref.spectralWindows)continue;
+            const auto spec=spectralDistance(f,ref),level=levelDistance(f,ref),activity=std::abs(f.activity-ref.activity);
+            const auto distance=spec+level/40+activity*.5;
+            if(spec<=.15&&level<=5&&activity<=.15&&distance<best){best=distance;group=j+1;}
+        }
+        if(!group){representatives.push_back(f);group=static_cast<unsigned>(representatives.size());}
+        out.segments.push_back({frames*first/count,frames*end/count,f.rms,f.activity,chosen[k].score,group,f.spectralWindows,quiet});
+    }
+}
 void rhythm(const std::vector<double>& env,unsigned hop,unsigned rate,AudioUnderstanding& a){
     if(env.size()<3||a.peak<1e-5)return;
     const auto max=*std::max_element(env.begin(),env.end());
@@ -539,10 +639,16 @@ AudioUnderstanding understandWav(std::span<const std::uint8_t> bytes,const std::
     const unsigned hop=std::max(1u,w.rate/100);std::vector<double> env;env.reserve(w.frames/hop+1);
     const unsigned dynamicHop=std::max(1u,w.rate/200);std::vector<double> dynamicEnv;dynamicEnv.reserve(w.frames/dynamicHop);
     double dynamicEnergy=0;
+    const auto structureCount=std::clamp<unsigned>(static_cast<unsigned>(std::ceil(double(w.frames)/w.rate/.75)),1,160);
+    std::vector<StructureBlock> structureBlocks(structureCount);
+    for(unsigned k=0;k<structureCount;++k)structureBlocks[k].frames=std::uint64_t(w.frames)*(k+1)/structureCount-std::uint64_t(w.frames)*k/structureCount;
+    unsigned structureIndex=0;
+    std::uint64_t nextBoundary=std::uint64_t(w.frames)/structureCount;
     for(std::size_t i=0;i<w.frames;++i){
+        if(i>=nextBoundary&&structureIndex+1<structureCount){++structureIndex;nextBoundary=std::uint64_t(w.frames)*(structureIndex+1)/structureCount; }
         if((i&4095u)==0)check(c);
         const double l=w.sample(i,0),r=w.channels==2?w.sample(i,1):l;
-        for(unsigned ch=0;ch<w.channels;++ch){const auto v=ch?r:l;const auto abs=std::abs(v);a.peak=std::max(a.peak,abs);dc+=v;energy+=v*v;block+=v*v;dynamicEnergy+=v*v;if(abs>=1.-1./32768)++a.clippedSamples;}
+        for(unsigned ch=0;ch<w.channels;++ch){const auto v=ch?r:l;const auto abs=std::abs(v);a.peak=std::max(a.peak,abs);dc+=v;energy+=v*v;block+=v*v;dynamicEnergy+=v*v;structureBlocks[structureIndex].energy+=v*v;if(abs>=1.-1./32768)++a.clippedSamples;}
         ll+=l*l;rr+=r*r;lr+=l*r;side+=(l-r)*(l-r);
         if((i+1)%hop==0){env.push_back(std::sqrt(block/(hop*w.channels)));block=0;}
         if((i+1)%dynamicHop==0){dynamicEnv.push_back(std::sqrt(dynamicEnergy/(dynamicHop*w.channels)));dynamicEnergy=0;}
@@ -552,7 +658,8 @@ AudioUnderstanding understandWav(std::span<const std::uint8_t> bytes,const std::
     if(a.rms>0)a.crestDb=20*std::log10(a.peak/a.rms);
     if(ll>0&&rr>0)a.stereoCorrelation=std::clamp(lr/std::sqrt(ll*rr),-1.,1.);
     if(ll+rr>0)a.sideFraction=std::clamp(side/(2*(ll+rr)),0.,1.);
-    spectrum(w,a,c);detailedSpectrum(w,a.spectral,a.tonal,a.timbre,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);advancedRhythm(dynamicEnv,dynamicHop,w.rate,double(w.frames)/w.rate,a.rhythmic,c);instrumentFamilyHypothesis(a);check(c);return a;
+    std::vector<StructureSnapshot> snapshots;
+    spectrum(w,a,c);detailedSpectrum(w,a.spectral,a.tonal,a.timbre,snapshots,c);rhythm(env,hop,w.rate,a);detailedDynamics(dynamicEnv,dynamicHop,w.rate,a.dynamics,c);advancedRhythm(dynamicEnv,dynamicHop,w.rate,double(w.frames)/w.rate,a.rhythmic,c);instrumentFamilyHypothesis(a);analyzeStructure(structureBlocks,snapshots,dynamicEnv,dynamicHop,w.rate,w.channels,w.frames,a.structure,c);check(c);return a;
 }
 AudioUnderstanding understandWavFile(const std::filesystem::path& path,const std::atomic_bool* c){
     check(c);std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)reject();
@@ -799,6 +906,26 @@ std::string spectralUnderstandingSummary(const SpectralDetail& d,bool fr){
     return s.str();
 }
 namespace {
+std::string structureReport(const AudioStructureDetail& d,unsigned rate,bool fr,bool full){
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
+    s<<(fr?"Structure acoustique":"Acoustic structure")<<": "<<d.segments.size()<<(fr?" sections candidates":" candidate sections")
+        <<"; "<<(fr?"résolution ":"resolution ")<<d.resolutionSeconds<<" s";
+    const auto limit=full?d.segments.size():std::min<std::size_t>(4,d.segments.size());
+    for(std::size_t k=0;k<limit;++k){
+        const auto& v=d.segments[k];
+        s<<"\n"<<double(v.startFrame)/std::max(1u,rate)<<"–"<<double(v.endFrame)/std::max(1u,rate)<<" s G"<<v.similarityGroup;
+        if(v.quietLike)s<<(fr?" (quasi-silence)":" (quiet-like)");
+        if(full){s<<"; RMS ";if(v.rms>0)s<<20*std::log10(v.rms)<<" dBFS";else s<<"N/A";
+            s<<"; "<<(fr?"activité ":"activity ")<<100*v.activeFraction<<"%; "<<(fr?"rupture ":"change ")<<v.changeScore
+            <<"; "<<(fr?"fenêtres spectrales ":"spectral windows ")<<v.spectralWindows;}
+    }
+    if(limit<d.segments.size())s<<"\n"<<(fr?"Extrait du rapport; autres sections non listées.":"Report excerpt; remaining sections not listed.");
+    s<<"\n"<<(fr?"Groupes = similarité acoustique, pas couplets/refrains certifiés.":"Groups = acoustic similarity, not certified verse/chorus.");
+    return s.str();
+}
+}
+std::string structureUnderstandingSummary(const AudioStructureDetail& d,unsigned rate,bool fr){return structureReport(d,rate,fr,true);}
+namespace {
 std::string understandingReport(const AudioUnderstanding& a,bool fr,bool full){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
     s<<(fr?"Analyse audio mesurée":"Measured audio analysis")<<"\n"<<a.sampleRate<<" Hz / "<<a.bits<<" bit / "<<a.channels<<(fr?" canal(aux) / ":" channel(s) / ")<<double(a.frames)/std::max(1u,a.sampleRate)<<" s";
@@ -810,13 +937,13 @@ std::string understandingReport(const AudioUnderstanding& a,bool fr,bool full){
     s<<"\n"<<(fr?"Transitoires candidats":"Onset candidates")<<"="<<a.transients.size()<<"; BPM ";
     if(a.tempoBpm)s<<*a.tempoBpm<<" ("<<(fr?"régularité":"regularity")<<" "<<100*a.tempoConfidence<<"%)";else s<<(fr?"indéterminé":"undetermined");
     s<<"\n"<<(fr?"Tempo heuristique, ambiguïtés de subdivision possibles. Aucun genre, instrument ou tonalité certifié.":"Heuristic tempo, subdivision ambiguity possible. No certified genre, instrument or key.");
-    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr)<<"\n\n"<<dynamicUnderstandingSummary(a.dynamics,fr)<<"\n\n"<<rhythmicUnderstandingSummary(a.rhythmic,fr)<<"\n\n"<<tonalUnderstandingSummary(a.tonal,fr)<<"\n\n"<<timbreReport(a.timbre,fr,full);
+    s<<"\n\n"<<spectralUnderstandingSummary(a.spectral,fr)<<"\n\n"<<dynamicUnderstandingSummary(a.dynamics,fr)<<"\n\n"<<rhythmicUnderstandingSummary(a.rhythmic,fr)<<"\n\n"<<tonalUnderstandingSummary(a.tonal,fr)<<"\n\n"<<timbreReport(a.timbre,fr,full)<<"\n\n"<<structureReport(a.structure,a.sampleRate,fr,full);
     return s.str();
 }
 }
 std::string audioUnderstandingSummary(const AudioUnderstanding& a,bool fr){return understandingReport(a,fr,true);}
 std::string audioUnderstandingPrompt(const AudioUnderstanding& a,std::string_view goal,bool fr){
     if(goal.size()>1000||a.sampleRate<8000||a.channels<1||a.channels>2||a.frames==0)reject();
-    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no invented key, tempo, genre or source identity. Discuss only reported tonal and acoustic family candidates, never a confirmed key or instrument. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. Explain candidate pulse alignment, not confirmed beat, meter or swing. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+understandingReport(a,fr,false);
+    return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no invented key, tempo, genre or source identity. Discuss only reported tonal and acoustic family candidates, never a confirmed key or instrument. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. Explain candidate pulse alignment, not confirmed beat, meter or swing. Acoustic section groups are not confirmed song forms. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+understandingReport(a,fr,false);
 }
 }

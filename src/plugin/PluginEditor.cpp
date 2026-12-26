@@ -80,7 +80,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL SOURCE SEPARATION / v0.6.6",juce::dontSendNotification);
+    subtitle_.setText("NEURAL STRUCTURE & SEGMENTATION / v0.6.7",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -132,7 +132,7 @@ void NexusEditor::translate(){
     sourceSeparate_.setButtonText(fr?"Séparer WAV":"Separate WAV");
     sourceSeparate_.setTooltip(fr?"Séparation DSP H/P/R, 30 s maximum, export float32":"DSP H/P/R separation, up to 30 s, float32 export");
     audioUnderstand_.setButtonText(fr?"Analyser WAV":"Analyze WAV");
-    audioUnderstand_.setTooltip(fr?"Analyse spectrale, dynamique, rythmique, tonale et timbrale, WAV mono/stéréo, non destructive":"Spectral, dynamic, rhythmic, tonal and timbre analysis, mono/stereo WAV, non-destructive");
+    audioUnderstand_.setTooltip(fr?"Analyse spectrale, dynamique, rythmique, tonale, timbrale et structurelle, WAV mono/stéréo, non destructive":"Spectral, dynamic, rhythmic, tonal, timbre and structure analysis, mono/stereo WAV, non-destructive");
     midiImport_.setButtonText(fr?"Analyser MIDI":"Analyze MIDI");midiClear_.setButtonText(fr?"Effacer MIDI":"Clear MIDI");
     generate_.setButtonText(fr?"Générer MIDI":"Generate MIDI");midiExport_.setButtonText(fr?"Exporter MIDI":"Export MIDI");
     audioGenerate_.setButtonText(fr?"Générer WAV":"Generate WAV");audioExport_.setButtonText(fr?"Exporter WAV":"Export WAV");

@@ -540,6 +540,21 @@ int main(int argc,char** argv){
        (timbre.meanMelChange.has_value()!=(timbre.fluxPairs>0))||(timbre.meanMelChange&&!unit(*timbre.meanMelChange)))
         throw std::runtime_error("Timbre measurement mismatch");
     for(double x:timbre.meanMfcc)if(!std::isfinite(x))throw std::runtime_error("Invalid Mel cepstral coefficient");
+    const auto& structure=understood.structure;
+    if(structure.segments.empty()||structure.segments.size()>32||!structure.blockCount||structure.blockCount>160||
+       !std::isfinite(structure.resolutionSeconds)||structure.resolutionSeconds<=0||structure.spectralWindows!=tonal.sampledWindows)
+        throw std::runtime_error("Structure analysis bounds");
+    std::uint64_t cursor=0;double structureEnergy=0;unsigned snapshots=0;
+    for(const auto& part:structure.segments){
+        if(part.startFrame!=cursor||part.endFrame<=cursor||part.endFrame>understood.frames||
+           !std::isfinite(part.rms)||part.rms<0||!unit(part.activeFraction)||!unit(part.changeScore)||
+           !part.similarityGroup||part.similarityGroup>structure.segments.size())
+            throw std::runtime_error("Invalid acoustic segment");
+        structureEnergy+=part.rms*part.rms*(part.endFrame-part.startFrame);snapshots+=part.spectralWindows;cursor=part.endFrame;
+    }
+    if(cursor!=understood.frames||snapshots!=structure.spectralWindows||
+       std::abs(std::sqrt(structureEnergy/understood.frames)-understood.rms)>1e-10)
+        throw std::runtime_error("Structure coverage or energy mismatch");
     // A one-second excerpt of the existing benchmark render, not a new composition.
     const auto excerptFrames=std::min<std::uint64_t>(48000,corrected.mix.frames);
     std::uint64_t firstActive=0;
@@ -559,7 +574,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
-    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured audio evidence, including timbre and tentative acoustic families, without inventing features.",false),"mix");
+    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured audio evidence including tentative acoustic sections and timbre, without inventing features.",false),"mix");
     const auto separationInterpretation=understandingModel->infer(nexus::sourceSeparationPrompt(separation,false),"mix");
     if(separationInterpretation.empty())throw std::runtime_error("No separation interpretation");
     understandingModel.reset();
@@ -571,6 +586,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_PITCH_TONAL_AUDIO_PASS; analyzed="<<tonal.sampledWindows<<" tonal="<<tonal.tonalWindows<<" fundamental="<<tonal.fundamentalWindows<<" chroma_sum="<<chromaTotal<<"\n";
     std::cout<<"NEURAL_TIMBRE_INSTRUMENT_AUDIO_PASS; analyzed="<<timbre.sampledWindows<<" mel="<<timbre.melWindows<<" narrow="<<timbre.narrowEnergyFraction<<" rich="<<timbre.richHarmonicFraction<<"\n";
     std::cout<<"NEURAL_SOURCE_SEPARATION_AUDIO_PASS; frames="<<separation.frames<<" reconstruction_error="<<separation.maxReconstructionError<<"\n"<<separationInterpretation<<"\n";
+    std::cout<<"NEURAL_AUDIO_STRUCTURE_SEGMENTATION_PASS; segments="<<structure.segments.size()<<" covered_frames="<<cursor<<" resolution_s="<<structure.resolutionSeconds<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

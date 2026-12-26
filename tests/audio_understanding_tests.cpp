@@ -244,6 +244,45 @@ int main(){
     std::ifstream originalFile(inputPath,std::ios::binary);const std::vector<std::uint8_t> untouched((std::istreambuf_iterator<char>(originalFile)),{});assert(untouched==mixture);
     assert(sourceSeparationPrompt(mixSeparation,false).find("not neural vocal/bass/drum")!=std::string::npos);
     std::cout<<sourceSeparationSummary(separated,false)<<"\n"<<sourceSeparationSummary(impulsive,false)<<"\n"<<sourceSeparationSummary(mixSeparation,false)<<"\n";
+    // Structural fixtures use stationary laboratory signals, not songs.
+    auto structureSignal=[&](bool quietMiddle,bool levelOnly){
+        return understandWav(wav(rate,rate*9,2,16,1,[&](unsigned i,unsigned ch){
+            const auto part=i/(rate*3);
+            const auto hz=part==1&&!levelOnly?2400.:300.;
+            const auto amp=part==1?(quietMiddle?0.:(levelOnly?.012:.3)):.3;
+            return (ch?-1:1)*amp*std::sin(2*3.141592653589793*hz*i/rate);
+        }));
+    };
+    const auto aba=structureSignal(false,false),quiet=structureSignal(true,false),levelChange=structureSignal(false,true);
+    auto checkCoverage=[](const AudioUnderstanding& v){
+        const auto& d=v.structure;
+        assert(!d.segments.empty()&&d.segments.size()<=32&&d.blockCount>=1&&d.blockCount<=160&&d.spectralWindows<=192);
+        std::uint64_t cursor=0;double sum=0;unsigned snapshots=0;
+        for(const auto& part:d.segments){
+            assert(part.startFrame==cursor&&part.endFrame>cursor&&part.endFrame<=v.frames);
+            assert(std::isfinite(part.rms)&&part.rms>=0&&part.activeFraction>=0&&part.activeFraction<=1);
+            assert(part.changeScore>=0&&part.changeScore<=1&&part.similarityGroup>=1&&part.similarityGroup<=d.segments.size());
+            sum+=part.rms*part.rms*(part.endFrame-part.startFrame);
+            snapshots+=part.spectralWindows;cursor=part.endFrame;
+        }
+        assert(cursor==v.frames&&snapshots==d.spectralWindows);
+        assert(std::abs(std::sqrt(sum/v.frames)-v.rms)<1e-10);
+    };
+    for(const auto* v:std::array<const AudioUnderstanding*,7>{&aba,&quiet,&levelChange,&a,&silence,&tiny,&pulse})checkCoverage(*v);
+    std::cout<<structureUnderstandingSummary(aba.structure,rate,false)<<"\n"<<structureUnderstandingSummary(quiet.structure,rate,false)<<"\n"<<structureUnderstandingSummary(levelChange.structure,rate,false)<<"\n";
+    for(const auto* v:{&aba,&quiet,&levelChange}){
+        const auto& seg=v->structure.segments;
+        assert(seg.size()==3);
+        assert(std::abs(double(seg[1].startFrame)/rate-3)<.8&&std::abs(double(seg[2].startFrame)/rate-6)<.8);
+        assert(seg[0].similarityGroup==seg[2].similarityGroup&&seg[0].similarityGroup!=seg[1].similarityGroup);
+    }
+    assert(quiet.structure.segments[1].quietLike&&!quiet.structure.segments[0].quietLike);
+    assert(a.structure.segments.size()==1&&silence.structure.segments.size()==1&&silence.structure.segments[0].quietLike);
+    assert(pulse.structure.segments.size()==1);
+    auto nonAligned=understandWav(wav(44100,44100*4+17,1,16,1,[](unsigned i,unsigned){return .2*std::sin(2*3.141592653589793*320*i/44100);}));
+    checkCoverage(nonAligned);assert(nonAligned.structure.segments.size()==1);
+    assert(audioUnderstandingPrompt(aba,"Mix",false).find("Acoustic structure")!=std::string::npos);
+    assert(structureUnderstandingSummary(aba.structure,rate,false).find("not certified verse/chorus")!=std::string::npos);
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
     assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
     for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){
