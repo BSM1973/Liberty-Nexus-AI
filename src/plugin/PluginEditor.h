@@ -4,6 +4,7 @@
 #include "nexus/ModelManager.h"
 #include "nexus/LocalInference.h"
 #include "nexus/AudioGeneration.h"
+#include "nexus/MultimodalIntelligence.h"
 #include <thread>
 #include <atomic>
 class NexusEditor final : public juce::AudioProcessorEditor {
@@ -24,11 +25,12 @@ private:
     void understandAudio();
     void separateAudio();
     juce::ComboBox language_, agents_, models_;
-    juce::Label title_, subtitle_, state_, details_, midiDetails_;
-    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_, audioUnderstand_, sourceSeparate_;
+    juce::Label title_, subtitle_, state_, details_, midiDetails_, audioDetails_;
+    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_, audioUnderstand_, sourceSeparate_, audioClear_;
     juce::TextEditor instruction_, output_;
     std::optional<nexus::MusicalContext> musicalContext_;
-    juce::String midiName_;
+    juce::String midiName_, audioName_;
+    std::shared_ptr<const nexus::AudioUnderstanding> audioContext_;
     std::shared_ptr<const std::vector<std::uint8_t>> generatedMidi_, generatedAudio_;
     std::shared_ptr<const nexus::GeneratedMultitrack> generatedStems_;
     nexus::ModelManager manager_;

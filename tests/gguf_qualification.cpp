@@ -8,6 +8,7 @@
 #include "nexus/MusicalGeneration.h"
 #include "nexus/AudioGeneration.h"
 #include "nexus/AudioUnderstanding.h"
+#include "nexus/MultimodalIntelligence.h"
 #include <chrono>
 #include <iostream>
 #include <filesystem>
@@ -582,7 +583,12 @@ int main(int argc,char** argv){
        interpretedContext.activeSections+interpretedContext.quietSections!=structure.segments.size()||
        interpretedContext.recurringGroups>interpretedContext.activeSections/2)
         throw std::runtime_error("Audio context evidence mismatch");
-    const auto interpretation=understandingModel->infer(nexus::audioContextPrompt(understood,reference,"Explain measured evidence and tentative musical context, without inventing features.",false),"mix");
+    const auto fused=nexus::inspectMultimodal(&context,&understood);
+    const auto fusedPrompt=nexus::multimodalPrompt("Explain measured audio evidence and independent MIDI context without inventing features.","mix",&context,&understood,false);
+    if(!fused.midiPresent||!fused.audioPresent||!fused.comparison||!fused.midiReference||
+       fusedPrompt.find("Symbolic MIDI context")==std::string::npos||fusedPrompt.find("identity and synchronization not established")==std::string::npos)
+        throw std::runtime_error("Multimodal context mismatch");
+    const auto interpretation=understandingModel->infer(fusedPrompt,"mix");
     const auto separationInterpretation=understandingModel->infer(nexus::sourceSeparationPrompt(separation,false),"mix");
     if(separationInterpretation.empty())throw std::runtime_error("No separation interpretation");
     understandingModel.reset();
@@ -597,6 +603,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_AUDIO_STRUCTURE_SEGMENTATION_PASS; segments="<<structure.segments.size()<<" covered_frames="<<cursor<<" resolution_s="<<structure.resolutionSeconds<<"\n";
     std::cout<<"NEURAL_AUDIO_CONTEXT_INTERPRETATION_PASS; active_sections="<<interpretedContext.activeSections<<" recurring_groups="<<interpretedContext.recurringGroups<<"\n"<<nexus::audioContextSummary(understood,reference,false)<<"\n";
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_FINAL_LOCK_PASS; evidence_validated=1 separation_validated=1 interpretation_unverified=1\n";
+    std::cout<<"NEURAL_MULTIMODAL_INTELLIGENCE_PASS; modalities=text,midi,measured_audio interpretation_unverified=1\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
