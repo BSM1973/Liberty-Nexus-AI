@@ -574,7 +574,13 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
     auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
     understandingModel->load(std::filesystem::u8path(argv[1]));
-    const auto interpretation=understandingModel->infer(nexus::audioUnderstandingPrompt(understood,"Explain measured audio evidence including tentative acoustic sections and timbre, without inventing features.",false),"mix");
+    const auto reference=nexus::audioContextReference(context);
+    const auto interpretedContext=nexus::interpretAudioContext(understood,reference);
+    if(!interpretedContext.referencePresent||!interpretedContext.usableAudio||!reference.constantBpm||
+       interpretedContext.activeSections+interpretedContext.quietSections!=structure.segments.size()||
+       interpretedContext.recurringGroups>interpretedContext.activeSections/2)
+        throw std::runtime_error("Audio context evidence mismatch");
+    const auto interpretation=understandingModel->infer(nexus::audioContextPrompt(understood,reference,"Explain measured evidence and tentative musical context, without inventing features.",false),"mix");
     const auto separationInterpretation=understandingModel->infer(nexus::sourceSeparationPrompt(separation,false),"mix");
     if(separationInterpretation.empty())throw std::runtime_error("No separation interpretation");
     understandingModel.reset();
@@ -587,6 +593,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_TIMBRE_INSTRUMENT_AUDIO_PASS; analyzed="<<timbre.sampledWindows<<" mel="<<timbre.melWindows<<" narrow="<<timbre.narrowEnergyFraction<<" rich="<<timbre.richHarmonicFraction<<"\n";
     std::cout<<"NEURAL_SOURCE_SEPARATION_AUDIO_PASS; frames="<<separation.frames<<" reconstruction_error="<<separation.maxReconstructionError<<"\n"<<separationInterpretation<<"\n";
     std::cout<<"NEURAL_AUDIO_STRUCTURE_SEGMENTATION_PASS; segments="<<structure.segments.size()<<" covered_frames="<<cursor<<" resolution_s="<<structure.resolutionSeconds<<"\n";
+    std::cout<<"NEURAL_AUDIO_CONTEXT_INTERPRETATION_PASS; active_sections="<<interpretedContext.activeSections<<" recurring_groups="<<interpretedContext.recurringGroups<<"\n"<<nexus::audioContextSummary(understood,reference,false)<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

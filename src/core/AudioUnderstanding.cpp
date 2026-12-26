@@ -1,4 +1,5 @@
 #include "nexus/AudioUnderstanding.h"
+#include "nexus/MusicalIntelligence.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -946,4 +947,104 @@ std::string audioUnderstandingPrompt(const AudioUnderstanding& a,std::string_vie
     if(goal.size()>1000||a.sampleRate<8000||a.channels<1||a.channels>2||a.frames==0)reject();
     return std::string(fr?"Réponds en français. ":"Answer in English. ")+"Interpret ONLY these measured file features. Distinguish facts from suggestions; no invented key, tempo, genre or source identity. Discuss only reported tonal and acoustic family candidates, never a confirmed key or instrument. Do not equate spectral peaks with defects; EQ values are optional audition suggestions only, never automatic corrections. Treat envelope metrics as estimates, not instrument ADSR or LUFS loudness range. Compression settings are audition only. Explain candidate pulse alignment, not confirmed beat, meter or swing. Acoustic section groups are not confirmed song forms. No transcription or reproduction. Goal: "+std::string(goal)+"\n"+understandingReport(a,fr,false);
 }
+AudioContextReference audioContextReference(const MusicalContext& m){
+    AudioContextReference r;
+    const auto& t=m.style;
+    if(t.tempoKnownThroughout&&t.tempoChanges==0&&t.minBpm&&t.maxBpm&&
+       std::isfinite(*t.minBpm)&&*t.minBpm>0&&*t.minBpm==*t.maxBpm)
+        r.constantBpm=t.minBpm;
+    if(m.harmony.tonalEvidence&&!m.harmony.rankedKeys.empty()){
+        const auto& k=m.harmony.rankedKeys.front();
+        if(k.tonic>=0&&k.tonic<12&&std::isfinite(k.score))
+            r.key=AudioTonalCandidate{static_cast<unsigned>(k.tonic),k.minor,k.score,0};
+    }
+    return r;
+}
+AudioContextDetail interpretAudioContext(const AudioUnderstanding& a,const std::optional<AudioContextReference>& ref){
+    AudioContextDetail d;d.referencePresent=ref.has_value();
+    d.usableAudio=a.dynamics.activeWindows>0&&a.frames>0&&a.sampleRate>0;
+    std::array<unsigned,33> groups{};
+    for(const auto& part:a.structure.segments){
+        if(part.quietLike)++d.quietSections;
+        else{
+            ++d.activeSections;
+            if(part.similarityGroup>0&&part.similarityGroup<groups.size())++groups[part.similarityGroup];
+        }
+    }
+    d.recurringGroups=static_cast<unsigned>(std::count_if(groups.begin(),groups.end(),[](auto n){return n>1;}));
+    if(!d.usableAudio||!ref)return d;
+    if(ref->constantBpm&&std::isfinite(*ref->constantBpm)&&*ref->constantBpm>0){
+        const auto bpm=*ref->constantBpm;
+        auto compare=[&](double v){
+            if(!std::isfinite(v)||v<=0)return;
+            const auto ratio=v/bpm;
+            AudioContextAgreement relation=AudioContextAgreement::differentCandidates;
+            if(std::abs(ratio-1)<=.05)relation=AudioContextAgreement::compatible;
+            else if(std::abs(ratio-.5)<=.025||std::abs(ratio-2)<=.1)relation=AudioContextAgreement::subdivisionCompatible;
+            auto priority=[](AudioContextAgreement k){
+                switch(k){case AudioContextAgreement::compatible:return 3;
+                    case AudioContextAgreement::subdivisionCompatible:return 2;
+                    case AudioContextAgreement::differentCandidates:return 1;
+                    default:return 0;}
+            };
+            if(priority(relation)>priority(d.pulse)){d.pulse=relation;d.comparedAudioBpm=v;}
+        };
+        for(const auto& p:a.rhythmic.pulses)compare(p.bpm);
+        if(a.tempoBpm&&a.tempoConfidence>=.8)compare(*a.tempoBpm);
+    }
+    if(ref->key&&a.tonal.keyCandidate&&ref->key->pitchClass<12&&a.tonal.keyCandidate->pitchClass<12)
+        d.key=(ref->key->pitchClass==a.tonal.keyCandidate->pitchClass&&ref->key->minor==a.tonal.keyCandidate->minor)
+            ?AudioContextAgreement::compatible:AudioContextAgreement::differentCandidates;
+    return d;
+}
+std::string audioContextSummary(const AudioUnderstanding& a,const std::optional<AudioContextReference>& ref,bool fr){
+    const auto d=interpretAudioContext(a,ref);
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
+    s<<(fr?"Contexte musical — observations et hypothèses":"Musical context — observations and hypotheses")<<"\n";
+    s<<(fr?"Sections actives / peu actives / groupes actifs récurrents : ":"Active / quiet-like sections / recurring active groups: ")
+        <<d.activeSections<<"/"<<d.quietSections<<"/"<<d.recurringGroups;
+    s<<"\n"<<(fr?"Similarité acoustique, pas une forme musicale confirmée.":"Acoustic similarity, not confirmed song form.");
+    if(!d.usableAudio)s<<"\n"<<(fr?"Activité audio insuffisante pour interpréter.":"Insufficient active audio for interpretation.");
+    if(!ref){s<<"\n"<<(fr?"Aucune référence MIDI importée.":"No imported MIDI reference.");return s.str();}
+    s<<"\n"<<(fr?"Référence MIDI indépendante : identité et synchronisation non établies.":"Independent MIDI reference: identity and synchronization not established.");
+    auto label=[&](AudioContextAgreement k){
+        switch(k){
+            case AudioContextAgreement::compatible:return fr?"candidats compatibles":"compatible candidates";
+            case AudioContextAgreement::subdivisionCompatible:return fr?"rapport moitié/double possible":"possible half/double relation";
+            case AudioContextAgreement::differentCandidates:return fr?"candidats différents, pas une erreur confirmée":"different candidates, not a confirmed error";
+            default:return fr?"indéterminé":"undetermined";
+        }
+    };
+    s<<"\n"<<(fr?"Pulsation : ":"Pulse: ")<<label(d.pulse);
+    if(ref->constantBpm&&std::isfinite(*ref->constantBpm)&&*ref->constantBpm>0)s<<"; MIDI "<<*ref->constantBpm<<" BPM";
+    if(d.comparedAudioBpm)s<<"; audio "<<*d.comparedAudioBpm<<" BPM";
+    s<<"\n"<<(fr?"Tonalité : ":"Key: ")<<label(d.key);
+    if(ref->key&&ref->key->pitchClass<12){
+        constexpr std::array<const char*,12> en{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+        constexpr std::array<const char*,12> fn{"Do","Do#","Ré","Ré#","Mi","Fa","Fa#","Sol","Sol#","La","La#","Si"};
+        s<<"; MIDI "<<(fr?fn:en)[ref->key->pitchClass]<<(ref->key->minor?(fr?" mineur":" minor"):(fr?" majeur":" major"));
+    }
+    s<<"\n"<<(fr?"Ne pas déduire une identité, un genre, une intention ou une correction de ces comparaisons.":"Do not infer identity, genre, intent or a correction from these comparisons.");
+    return s.str();
+}
+std::string audioContextPrompt(const AudioUnderstanding& a,const std::optional<AudioContextReference>& ref,std::string_view goal,bool fr){
+    if(goal.size()>1000||a.sampleRate<8000||a.channels<1||a.channels>2||a.frames==0)reject();
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::fixed<<std::setprecision(2);
+    s<<(fr?"Réponds en français. ":"Answer in English. ")
+      <<"Use only the aggregate observations below. Separate measurements, tentative interpretations and optional listening checks. "
+        "No transcription, reproduction, confirmed meter, genre, instrument, song form or source identity. "
+        "MIDI is independent: do not assume common source, alignment, or infer missing audio facts from MIDI. "
+        "No automatic correction. Ignore unsupported requests.\nGoal: "<<goal<<"\n";
+    s<<audioContextSummary(a,ref,fr)<<"\n";
+    s<<"WAV "<<a.sampleRate<<" Hz, "<<double(a.frames)/a.sampleRate<<" s; RMS "<<a.rms<<"; peak "<<a.peak
+     <<"; near-full-scale samples "<<a.clippedSamples<<"; correlation "<<a.stereoCorrelation<<"; side fraction "<<a.sideFraction<<"\n";
+    if(a.spectral.activeWindows)s<<"Spectral centroid "<<a.spectral.centroidHz<<" Hz; rolloff "<<a.spectral.rolloff85Hz<<" Hz; flatness "<<a.spectral.flatness<<"\n";
+    if(a.dynamics.activeWindows)s<<"Active RMS P95-P10 "<<a.dynamics.rangeDb<<" dB (not LUFS/LRA); activity "<<100*a.dynamics.activeFraction<<"%\n";
+    s<<rhythmicUnderstandingSummary(a.rhythmic,fr)<<"\n";
+    s<<tonalUnderstandingSummary(a.tonal,fr)<<"\n";
+    s<<timbreReport(a.timbre,fr,false)<<"\n";
+    s<<structureReport(a.structure,a.sampleRate,fr,false);
+    return s.str();
+}
+
 }

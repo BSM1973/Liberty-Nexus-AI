@@ -80,7 +80,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&midiDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL STRUCTURE & SEGMENTATION / v0.6.7",juce::dontSendNotification);
+    subtitle_.setText("NEURAL CONTEXT & INTERPRETATION / v0.6.8",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -234,28 +234,29 @@ void NexusEditor::understandAudio(){
         const auto id=agentId(safe->agents_.getSelectedId());
         const auto assigned=safe->manager_.assigned(id);
         const auto modelPath=assigned?std::optional<std::filesystem::path>(assigned->path):std::nullopt;
+        const auto reference=safe->musicalContext_?std::optional<nexus::AudioContextReference>(nexus::audioContextReference(*safe->musicalContext_)):std::nullopt;
         auto goal=safe->instruction_.getText().toStdString();
         if(goal.size()>1000){safe->state_.setText(fr?"Instruction trop longue (1000 octets maximum)":"Instruction too long (1000 bytes maximum)",juce::dontSendNotification);return;}
         safe->cancelled_=std::make_shared<std::atomic_bool>(false);
         safe->busy_=true;safe->refresh();safe->state_.setText(fr?"Analyse WAV locale…":"Local WAV analysis…",juce::dontSendNotification);
-        safe->worker_=std::thread([safe,file,id,modelPath,goal,fr,cancelled=safe->cancelled_]{
+        safe->worker_=std::thread([safe,file,id,modelPath,goal,fr,reference,cancelled=safe->cancelled_]{
             std::string report;bool ok=false;
             try{
                 const auto measured=nexus::understandWavFile(file,cancelled.get());
-                report=nexus::audioUnderstandingSummary(measured,fr);ok=true;
+                report=nexus::audioUnderstandingSummary(measured,fr)+"\n\n"+nexus::audioContextSummary(measured,reference,fr);ok=true;
 #ifdef NEXUS_HAS_LLAMA
                 if(modelPath){
                     try{
                         auto lease=nexus::sharedScheduler().acquire(0,cancelled);
                         auto model=nexus::makeGgufModel(cancelled,{},nexus::ComputeMode::automatic,256);
                         model->load(*modelPath);
-                        const auto advice=model->infer(nexus::audioUnderstandingPrompt(measured,goal,fr),id);
+                        const auto advice=model->infer(nexus::audioContextPrompt(measured,reference,goal,fr),id);
                         report+=fr?"\n\nInterprétation du modèle (non vérifiée) :\n":"\n\nModel interpretation (unverified):\n";
                         report+=advice;
                     }catch(const std::exception& e){report+=fr?"\n\nInterprétation indisponible : ":"\n\nInterpretation unavailable: ";report+=e.what();}
                 }else
 #endif
-                report+=fr?"\n\nMesures seules : aucun modèle local disponible.":"\n\nMeasurements only: no local model available.";
+                report+=fr?"\n\nMesures et contexte déterministes : aucun modèle local disponible.":"\n\nDeterministic measurements and context: no local model available.";
             }catch(const std::exception& e){report=e.what();}catch(...){report=fr?"Erreur analyse audio":"Audio analysis failed";}
             juce::MessageManager::callAsync([safe,report,ok,fr,cancelled]{
                 if(!safe)return;

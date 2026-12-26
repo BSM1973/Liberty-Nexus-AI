@@ -1,4 +1,5 @@
 #include "nexus/AudioUnderstanding.h"
+#include "nexus/MusicalIntelligence.h"
 #include <algorithm>
 #include <cassert>
 #include <bit>
@@ -283,6 +284,39 @@ int main(){
     checkCoverage(nonAligned);assert(nonAligned.structure.segments.size()==1);
     assert(audioUnderstandingPrompt(aba,"Mix",false).find("Acoustic structure")!=std::string::npos);
     assert(structureUnderstandingSummary(aba.structure,rate,false).find("not certified verse/chorus")!=std::string::npos);
+    // Context is independent, abstains on missing evidence and excludes quiet recurrence.
+    using Agreement=AudioContextAgreement;
+    const auto contextABA=interpretAudioContext(aba);
+    assert(contextABA.usableAudio&&!contextABA.referencePresent&&contextABA.activeSections==3&&contextABA.recurringGroups==1);
+    assert(interpretAudioContext(quiet).quietSections==1);
+    AudioContextReference ref;ref.constantBpm=120;ref.key=AudioTonalCandidate{0,false,.8,.1};
+    assert(interpretAudioContext(pulse,ref).pulse==Agreement::compatible);
+    assert(interpretAudioContext(silence,ref).pulse==Agreement::undetermined);
+    assert(interpretAudioContext(silence,ref).key==Agreement::undetermined);
+    assert(interpretAudioContext(a,ref).pulse==Agreement::undetermined);
+    auto evidence=pulse;evidence.rhythmic.pulses.clear();evidence.tempoBpm=60;evidence.tempoConfidence=.9;
+    evidence.tonal.keyCandidate=AudioTonalCandidate{0,false,.8,.1};
+    assert(interpretAudioContext(evidence,ref).pulse==Agreement::subdivisionCompatible);
+    assert(interpretAudioContext(evidence,ref).key==Agreement::compatible);
+    evidence.tempoBpm=90;evidence.tonal.keyCandidate->minor=true;
+    assert(interpretAudioContext(evidence,ref).pulse==Agreement::differentCandidates);
+    assert(interpretAudioContext(evidence,ref).key==Agreement::differentCandidates);
+    evidence.rhythmic.pulses.push_back({120,0,1,1,0});
+    assert(interpretAudioContext(evidence,ref).pulse==Agreement::compatible);
+    assert(interpretAudioContext(evidence).key==Agreement::undetermined);
+    const std::array<MusicalNote,1> notes{{{60,90,0,960}}};
+    const std::array<TempoEvent,1> tempos{{{0,500000}}};
+    const std::array<TempoEvent,2> variable{{{0,500000},{480,600000}}};
+    assert(!audioContextReference(analyzeMusic(notes,480)).constantBpm);
+    assert(audioContextReference(analyzeMusic(notes,480,{}, {},tempos)).constantBpm==120);
+    assert(!audioContextReference(analyzeMusic(notes,480,{}, {},variable)).constantBpm);
+    assert(!audioContextReference(analyzeMusic(notes,480)).key);
+    assert(audioContextSummary(evidence,ref,false).find("identity and synchronization not established")!=std::string::npos);
+    assert(audioContextSummary(silence,ref,true).find("indéterminé")!=std::string::npos);
+    assert(audioContextPrompt(evidence,ref,"Explain",false).find("No transcription")!=std::string::npos);
+    assert(audioContextPrompt(evidence,ref,"Explain",false).find("MIDI 120.00 BPM")!=std::string::npos);
+    assert(audioContextPrompt(aba,{},"Mix",true).find("Aucune référence MIDI")!=std::string::npos);
+    rejects([&]{audioContextPrompt(a,{},std::string(1001,'x'));});
     auto clipped=understandWav(wav(rate,1024,1,32,3,[](unsigned,unsigned){return 1.25;}));
     assert(clipped.clippedSamples==1024&&clipped.peak==1.25);
     for(auto invalid:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),17.}){

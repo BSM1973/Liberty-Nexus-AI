@@ -90,6 +90,24 @@ struct AudioUnderstanding {
     std::optional<double> tempoBpm;
     double tempoConfidence=0;
 };
+// Context comparison uses independent aggregate evidence, never alignment or identity.
+struct MusicalContext;
+struct AudioContextReference {
+    std::optional<double> constantBpm;
+    std::optional<AudioTonalCandidate> key;
+};
+enum class AudioContextAgreement { undetermined, compatible, subdivisionCompatible, differentCandidates };
+struct AudioContextDetail {
+    bool referencePresent=false, usableAudio=false;
+    unsigned activeSections=0, quietSections=0, recurringGroups=0;
+    AudioContextAgreement pulse=AudioContextAgreement::undetermined;
+    AudioContextAgreement key=AudioContextAgreement::undetermined;
+    std::optional<double> comparedAudioBpm;
+};
+AudioContextReference audioContextReference(const MusicalContext&);
+AudioContextDetail interpretAudioContext(const AudioUnderstanding&,const std::optional<AudioContextReference>& reference={});
+std::string audioContextSummary(const AudioUnderstanding&,const std::optional<AudioContextReference>& reference={},bool french=true);
+std::string audioContextPrompt(const AudioUnderstanding&,const std::optional<AudioContextReference>& reference,std::string_view goal,bool french=true);
 // Offline bounded DSP decomposition, not a learned vocal/instrument separator.
 inline constexpr unsigned audioSeparationMaxSeconds=30;
 inline constexpr std::size_t audioSeparationMaxSamples=6000000;
