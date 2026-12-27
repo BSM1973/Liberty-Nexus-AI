@@ -116,6 +116,54 @@ std::string contextFusionSummary(const ContextFusion& f,bool fr){
     s<<"\n"<<(fr?"Pas de vote global, d'identité ou de synchronisation déduite.":"No global vote, identity or inferred alignment.");
     return s.str();
 }
+MultimodalReasoning reasonMultimodal(const ContextFusion& f){
+    MultimodalReasoning r;
+    auto add=[&](MultimodalReasoningDomain domain,FusionState state){
+        MultimodalReasoningAction action=MultimodalReasoningAction::obtainEvidence;unsigned priority=2;
+        switch(state){
+        case FusionState::divergent:action=MultimodalReasoningAction::inspectDifference;priority=4;break;
+        case FusionState::ambiguous:action=MultimodalReasoningAction::auditionAlternatives;priority=3;break;
+        case FusionState::audioOnly:action=MultimodalReasoningAction::useAudioCandidate;break;
+        case FusionState::midiOnly:action=MultimodalReasoningAction::useMidiCandidate;break;
+        case FusionState::compatible:action=MultimodalReasoningAction::retainTentative;priority=1;break;
+        case FusionState::noEvidence:break;
+        }
+        r.steps.push_back({domain,action,state,priority});
+    };
+    add(MultimodalReasoningDomain::pulse,f.tempo);add(MultimodalReasoningDomain::key,f.tonality);
+    if(f.recurringAudioGroups.has_value()||f.repeatedMidiWindows.has_value()){
+        const bool audio=f.recurringAudioGroups.has_value(),midi=f.repeatedMidiWindows.has_value();
+        // These observations measure different properties; even equal counts do not agree.
+        r.steps.push_back({MultimodalReasoningDomain::structure,MultimodalReasoningAction::inspectSeparately,
+                           audio&&midi?FusionState::noEvidence:audio?FusionState::audioOnly:FusionState::midiOnly,1});
+    }
+    std::stable_sort(r.steps.begin(),r.steps.end(),[](const auto& a,const auto& b){return a.priority>b.priority;});
+    return r;
+}
+std::string multimodalReasoningSummary(const MultimodalReasoning& r,bool fr){
+    std::ostringstream s;s.imbue(std::locale::classic());
+    s<<(fr?"Plan de vérification (conseils seulement)":"Verification plan (advice only)");
+    for(const auto& step:r.steps){
+        s<<"\n";
+        switch(step.domain){
+        case MultimodalReasoningDomain::pulse:s<<(fr?"Pulsation : ":"Pulse: ");break;
+        case MultimodalReasoningDomain::key:s<<(fr?"Tonalité : ":"Key: ");break;
+        case MultimodalReasoningDomain::structure:s<<(fr?"Structure : ":"Structure: ");break;
+        }
+        switch(step.action){
+        case MultimodalReasoningAction::obtainEvidence:s<<(fr?"indéterminé, demander des éléments supplémentaires.":"undetermined, request additional evidence.");break;
+        case MultimodalReasoningAction::useAudioCandidate:s<<(fr?"hypothèse WAV seule, ne pas l'attribuer au MIDI.":"WAV hypothesis only, do not attribute to MIDI.");break;
+        case MultimodalReasoningAction::useMidiCandidate:s<<(fr?"hypothèse MIDI seule, ne pas l'attribuer au WAV.":"MIDI hypothesis only, do not attribute to WAV.");break;
+        case MultimodalReasoningAction::retainTentative:s<<(fr?"concordance candidate, à vérifier à l'écoute.":"candidate agreement, verify by listening.");break;
+        case MultimodalReasoningAction::auditionAlternatives:
+            s<<(step.domain==MultimodalReasoningDomain::pulse?(fr?"écouter les pulsations alternatives, sans imposer une grille.":"audition alternate pulses without imposing a grid."):
+                 (fr?"écouter le centre tonal et le mode, sans imposer de tonalité.":"audition tonal center and mode without imposing a key."));break;
+        case MultimodalReasoningAction::inspectDifference:s<<(fr?"vérifier les sources indépendamment, aucune correction déduite.":"check independent sources, no correction inferred.");break;
+        case MultimodalReasoningAction::inspectSeparately:s<<(fr?"examiner les répétitions séparément, sans aligner les sections.":"inspect recurrence separately, do not align sections.");break;
+        }
+    }
+    return s.str();
+}
 namespace {
 std::string midiAggregates(const MusicalContext& m,bool fr){
     std::ostringstream s;s.imbue(std::locale::classic());
@@ -134,7 +182,7 @@ std::string multimodalSummary(const MusicalContext* midi,const AudioUnderstandin
     s+=e.audioPresent?(fr?"\nWAV : fourni":"\nWAV: supplied"):(fr?"\nWAV : absent":"\nWAV: absent");
     if(midi)s+="\n"+midiAggregates(*midi,fr);
     if(audio)s+="\n"+audioContextSummary(*audio,e.midiReference,fr);
-    if(audio||midi)s+="\n"+contextFusionSummary(fuse(midi,audio,e),fr);
+    if(audio||midi){const auto f=fuse(midi,audio,e);s+="\n"+contextFusionSummary(f,fr)+"\n"+multimodalReasoningSummary(reasonMultimodal(f),fr);}
     return s;
 }
 std::string multimodalPrompt(std::string_view request,std::string_view agent,const MusicalContext* midi,const AudioUnderstanding* audio,bool fr){
@@ -149,8 +197,9 @@ std::string multimodalPrompt(std::string_view request,std::string_view agent,con
     p+="\n\n"+std::string(fr?"Contexte multimodal local":"Local multimodal context");
     if(midi)p+="\n"+midiAggregates(*midi,fr);
     else p+=fr?"\nMIDI absent.":"\nMIDI absent.";
-    p+="\n"+contextFusionSummary(fuse(midi,audio,e),fr);
-    p+="\nAdvanced fusion preserves alternatives; earlier best-match comparisons do not resolve ambiguity. Advice only; cite each modality, abstain on missing or conflicting evidence. No DAW edits, no transcription.";
+    const auto f=fuse(midi,audio,e);
+    p+="\n"+contextFusionSummary(f,fr)+"\n"+multimodalReasoningSummary(reasonMultimodal(f),fr);
+    p+="\nAdvanced fusion preserves alternatives; earlier best-match comparisons do not resolve ambiguity. Follow the verification plan; cite each modality, abstain on missing or conflicting evidence. No DAW edits, no transcription.";
     if(p.size()>6000)throw std::invalid_argument("Contexte multimodal trop long / Multimodal context too long");
     return p;
 }

@@ -593,6 +593,12 @@ int main(int argc,char** argv){
        fusedPrompt.find("Advanced fusion (independent candidates)")==std::string::npos||
        fusedPrompt.find("Recurrence (not comparable)")==std::string::npos)
         throw std::runtime_error("Advanced fusion evidence mismatch");
+    const auto reasoning=nexus::reasonMultimodal(fusion);
+    if(reasoning.steps.size()!=3||
+       fusedPrompt.find("Verification plan (advice only)")==std::string::npos||
+       std::none_of(reasoning.steps.begin(),reasoning.steps.end(),[](const auto& step){
+           return step.domain==nexus::MultimodalReasoningDomain::structure&&step.action==nexus::MultimodalReasoningAction::inspectSeparately;}))
+        throw std::runtime_error("Multimodal reasoning plan mismatch");
     const auto interpretation=understandingModel->infer(fusedPrompt,"mix");
     const auto separationInterpretation=understandingModel->infer(nexus::sourceSeparationPrompt(separation,false),"mix");
     if(separationInterpretation.empty())throw std::runtime_error("No separation interpretation");
@@ -610,6 +616,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_FINAL_LOCK_PASS; evidence_validated=1 separation_validated=1 interpretation_unverified=1\n";
     std::cout<<"NEURAL_MULTIMODAL_INTELLIGENCE_PASS; modalities=text,midi,measured_audio interpretation_unverified=1\n";
     std::cout<<"NEURAL_MULTIMODAL_CONTEXT_FUSION_PASS; independent_candidates=1\n"<<nexus::contextFusionSummary(fusion,false)<<"\n";
+    std::cout<<"NEURAL_MULTIMODAL_REASONING_PASS; advisory_steps="<<reasoning.steps.size()<<" interpretation_unverified=1\n"<<nexus::multimodalReasoningSummary(reasoning,false)<<"\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

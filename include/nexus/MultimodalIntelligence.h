@@ -28,6 +28,21 @@ struct ContextFusion {
 };
 ContextFusion fuseMultimodalContext(const MusicalContext* midi,const AudioUnderstanding* audio);
 std::string contextFusionSummary(const ContextFusion&,bool french=true);
+// A bounded advisory plan, derived from evidence, never a DAW command.
+enum class MultimodalReasoningDomain { pulse, key, structure };
+enum class MultimodalReasoningAction { obtainEvidence, useAudioCandidate, useMidiCandidate,
+    retainTentative, auditionAlternatives, inspectDifference, inspectSeparately };
+struct MultimodalReasoningStep {
+    MultimodalReasoningDomain domain;
+    MultimodalReasoningAction action;
+    FusionState evidence;
+    unsigned priority=0; // ordering only, not confidence
+};
+struct MultimodalReasoning {
+    std::vector<MultimodalReasoningStep> steps;
+};
+MultimodalReasoning reasonMultimodal(const ContextFusion&);
+std::string multimodalReasoningSummary(const MultimodalReasoning&,bool french=true);
 MultimodalEvidence inspectMultimodal(const MusicalContext* midi,const AudioUnderstanding* audio);
 std::string multimodalSummary(const MusicalContext* midi,const AudioUnderstanding* audio,bool french=true);
 std::string multimodalPrompt(std::string_view request,std::string_view agent,

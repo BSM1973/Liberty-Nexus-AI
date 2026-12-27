@@ -79,6 +79,23 @@ int main(){
     f=fuseMultimodalContext(&symbolic,&measured);
     assert(f.recurringAudioGroups&&f.repeatedMidiWindows);
     assert(contextFusionSummary(f,true).find("non comparable")!=std::string::npos);
+    // Reasoning ranks divergent and ambiguous evidence ahead of tentative agreement.
+    using Action=MultimodalReasoningAction;using Domain=MultimodalReasoningDomain;
+    ContextFusion plan;plan.tempo=State::compatible;plan.tonality=State::divergent;
+    plan.recurringAudioGroups=2;plan.repeatedMidiWindows=2;
+    auto r=reasonMultimodal(plan);
+    assert(r.steps.size()==3&&r.steps[0].domain==Domain::key&&r.steps[0].action==Action::inspectDifference);
+    assert(r.steps[1].domain==Domain::pulse&&r.steps[1].action==Action::retainTentative);
+    assert(r.steps[2].domain==Domain::structure&&r.steps[2].action==Action::inspectSeparately);
+    plan.tempo=State::ambiguous;plan.tonality=State::midiOnly;
+    r=reasonMultimodal(plan);assert(r.steps.front().action==Action::auditionAlternatives&&r.steps[1].action==Action::useMidiCandidate);
+    plan.tempo=State::audioOnly;plan.tonality=State::noEvidence;
+    r=reasonMultimodal(plan);assert(r.steps[0].action==Action::useAudioCandidate&&r.steps[1].action==Action::obtainEvidence);
+    const auto empty=reasonMultimodal(ContextFusion{});
+    assert(empty.steps.size()==2&&empty.steps[0].action==Action::obtainEvidence&&empty.steps[1].action==Action::obtainEvidence);
+    assert(multimodalReasoningSummary(r,true).find("sans aligner les sections")!=std::string::npos);
+    assert(multimodalPrompt("Compare","mix",&midi,&wav,false).find("Verification plan (advice only)")!=std::string::npos);
+    assert(multimodalSummary(&midi,&wav,true).find("Plan de vérification")!=std::string::npos);
     rejects([&]{multimodalPrompt("","mix",&midi,&wav);});
     rejects([&]{multimodalPrompt(std::string(1001,'x'),"mix",&midi,&wav);});
     auto bad=wav;bad.structure.segments.clear();rejects([&]{inspectMultimodal(&midi,&bad);});

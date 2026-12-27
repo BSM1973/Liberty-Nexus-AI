@@ -80,7 +80,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&audioClear_,&midiDetails_,&audioDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL CONTEXT FUSION / v0.7.1",juce::dontSendNotification);
+    subtitle_.setText("NEURAL MULTIMODAL REASONING / v0.7.2",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -336,7 +336,8 @@ void NexusEditor::run(bool generate,bool audio){
     const bool fused=!generate&&audioContext_!=nullptr;
     const bool fr=language_.getSelectedId()==1;
     std::string fusionReport;
-    try{if(fused)fusionReport=nexus::contextFusionSummary(nexus::fuseMultimodalContext(musicalContext_?&*musicalContext_:nullptr,audioContext_.get()),fr)+"\n\n";
+    try{if(fused){const auto f=nexus::fuseMultimodalContext(musicalContext_?&*musicalContext_:nullptr,audioContext_.get());
+        fusionReport=nexus::contextFusionSummary(f,fr)+"\n"+nexus::multimodalReasoningSummary(nexus::reasonMultimodal(f),fr)+"\n\n";}
         prompt=generate?nexus::generationPrompt(prompt,id,musicalContext_):nexus::multimodalPrompt(prompt,id,musicalContext_?&*musicalContext_:nullptr,audioContext_.get(),fr);}catch(const std::exception& e){state_.setText(str(e.what()),juce::dontSendNotification);return;}
     if(generate){generatedMidi_.reset();generatedAudio_.reset();generatedStems_.reset();}
     if(worker_.joinable())worker_.join();
