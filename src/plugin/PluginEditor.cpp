@@ -5,6 +5,7 @@
 #include "nexus/AudioGeneration.h"
 #include "nexus/AudioUnderstanding.h"
 #include "nexus/MultimodalAdaptive.h"
+#include "nexus/MultimodalDecision.h"
 #include <cmath>
 #include <algorithm>
 #include <stdexcept>
@@ -82,7 +83,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&audioClear_,&memoryClear_,&responseStyle_,&useful_,&revise_,&learningReset_,&focus_,&experience_,&profileSave_,&profileLoad_,&learningDetails_,&midiDetails_,&audioDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL MULTIMODAL ADAPTIVE INTELLIGENCE / v0.7.6",juce::dontSendNotification);
+    subtitle_.setText("NEURAL MULTIMODAL DECISION INTELLIGENCE / v0.7.7",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
@@ -413,12 +414,13 @@ void NexusEditor::run(bool generate,bool audio){
     const bool fr=language_.getSelectedId()==1;
     std::string fusionReport;
     nexus::AdaptivePlan adaptivePlan;
-    try{if(!generate){adaptivePlan=nexus::adaptMultimodal(musicalContext_?&*musicalContext_:nullptr,audioContext_.get());fusionReport=nexus::adaptiveSummary(adaptivePlan,fr)+"\n\n";}
+    nexus::DecisionPlan decisionPlan;
+    try{if(!generate){adaptivePlan=nexus::adaptMultimodal(musicalContext_?&*musicalContext_:nullptr,audioContext_.get());decisionPlan=nexus::decideMultimodal(id,musicalContext_?&*musicalContext_:nullptr,audioContext_.get());fusionReport=nexus::adaptiveSummary(adaptivePlan,fr)+"\n\n"+nexus::decisionSummary(decisionPlan,fr)+"\n\n";}
         if(fused){const auto f=nexus::fuseMultimodalContext(musicalContext_?&*musicalContext_:nullptr,audioContext_.get());
         fusionReport+=nexus::contextFusionSummary(f,fr)+"\n"+nexus::multimodalReasoningSummary(nexus::reasonMultimodal(f),fr)+"\n\n";}
         prompt=generate?nexus::generationPrompt(prompt,id,musicalContext_):nexus::multimodalPrompt(prompt,id,musicalContext_?&*musicalContext_:nullptr,audioContext_.get(),fr);}catch(const std::exception& e){state_.setText(str(e.what()),juce::dontSendNotification);return;}
     const auto choice=learning_.choose(learningScope(),selectedStyle());
-    const auto learnedPrompt=generate?nexus::AdaptivePrompt{}:nexus::prepareAdaptivePrompt(prompt,adaptivePlan,choice.style,profile(),memory_,fr);
+    const auto learnedPrompt=generate?nexus::DecisionPrompt{}:nexus::prepareDecisionPrompt(prompt,decisionPlan,adaptivePlan,choice.style,profile(),memory_,fr);
     learning_.invalidateFeedback();
     if(generate){generatedMidi_.reset();generatedAudio_.reset();generatedStems_.reset();}
     if(worker_.joinable())worker_.join();
@@ -426,7 +428,7 @@ void NexusEditor::run(bool generate,bool audio){
     busy_=true;refresh();state_.setText(audio?"Génération WAV locale / Local WAV generation…":generate?"Génération MIDI locale / Local MIDI generation…":"Inférence locale / Local inference…",juce::dontSendNotification);
     auto safe=juce::Component::SafePointer<NexusEditor>(this);
     worker_=std::thread([safe,path=m->path,id,prompt,soundGoal,generate,audio,fused,fr,fusionReport,learnedPrompt,choice,cancelled=cancelled_]{
-        std::string result;bool ok=false;unsigned recalled=0;bool omitted=false,styleApplied=false,profileApplied=false,adaptiveApplied=false;
+        std::string result;bool ok=false;unsigned recalled=0;bool omitted=false,styleApplied=false,profileApplied=false,adaptiveApplied=false,decisionApplied=false;
         std::shared_ptr<const std::vector<std::uint8_t>> midi,wav;
         std::shared_ptr<const nexus::GeneratedMultitrack> stems;
         try{
@@ -437,7 +439,7 @@ void NexusEditor::run(bool generate,bool audio){
                 });
                 nexus::LocalInference backend(std::move(model));backend.load(path);
                 if(generate)result=backend.execute(prompt,id);
-                else{auto reply=nexus::executeAdaptivePrompt(backend,id,learnedPrompt);result=std::move(reply.text);recalled=reply.recalled;omitted=reply.historyOmitted;styleApplied=reply.styleApplied;profileApplied=reply.profileApplied;adaptiveApplied=reply.guidanceApplied;}
+                else{auto reply=nexus::executeDecisionPrompt(backend,id,learnedPrompt);result=std::move(reply.adaptive.text);recalled=reply.adaptive.recalled;omitted=reply.adaptive.historyOmitted;styleApplied=reply.adaptive.styleApplied;profileApplied=reply.adaptive.profileApplied;adaptiveApplied=reply.adaptive.guidanceApplied;decisionApplied=reply.decisionApplied;}
             }
             if(generate){
                 auto finalized=nexus::finalizeGeneration(result);
@@ -493,7 +495,7 @@ void NexusEditor::run(bool generate,bool audio){
             }
             ok=true;
         }catch(const std::exception& e){result=e.what();}catch(...){result="Erreur inconnue du moteur neuronal.";}
-        juce::MessageManager::callAsync([safe,result,ok,cancelled,midi,wav,stems,generate,audio,fused,fr,fusionReport,soundGoal,recalled,omitted,styleApplied,profileApplied,profileRequested=learnedPrompt.personalized.profileRequested,adaptiveApplied,allowHistory=learnedPrompt.plan.allowHistory(),choice]{
+        juce::MessageManager::callAsync([safe,result,ok,cancelled,midi,wav,stems,generate,audio,fused,fr,fusionReport,soundGoal,recalled,omitted,styleApplied,profileApplied,profileRequested=learnedPrompt.adaptive.personalized.profileRequested,adaptiveApplied,decisionApplied,allowHistory=learnedPrompt.adaptive.plan.allowHistory(),choice]{
             if(safe){
                 const bool valid=ok&&!cancelled->load();
                 if(!generate&&valid){
@@ -504,8 +506,9 @@ void NexusEditor::run(bool generate,bool audio){
                 const auto styleReport=!generate&&valid?(fr?juce::String("Format : "):juce::String("Format: "))+(styleApplied?str(nexus::responseStyleName(choice.style,fr)):(fr?juce::String("non appliqué (limite de contexte)"):juce::String("not applied (context limit)"))+"\n":juce::String();
                 const auto profileReport=!generate&&valid&&profileRequested?(profileApplied?(fr?juce::String("Profil : appliqué\n"):juce::String("Profile: applied\n")):(fr?juce::String("Profil : omis (limite de contexte)\n"):juce::String("Profile: omitted (context limit)\n"))):juce::String();
                 const auto adaptiveReport=!generate&&valid?(adaptiveApplied?(fr?juce::String("Consigne adaptative : appliquée\n"):juce::String("Adaptive guidance: applied\n")):(fr?juce::String("Consigne adaptative : omise (limite de contexte)\n"):juce::String("Adaptive guidance: omitted (context limit)\n"))):juce::String();
+                const auto decisionReport=!generate&&valid?(decisionApplied?(fr?juce::String("Plan décisionnel : transmis au modèle\n"):juce::String("Decision plan: supplied to model\n")):(fr?juce::String("Plan décisionnel : omis du modèle (limite de contexte)\n"):juce::String("Decision plan: omitted from model (context limit)\n"))):juce::String();
                 const auto memoryReport=!generate&&valid?(fr?juce::String("Historique utilisé : "):juce::String("History used: "))+juce::String(static_cast<int>(recalled))+(omitted?(fr?" (partiel ou omis)":" (partial or omitted)"):"")+"\n\n":juce::String();
-                if(!cancelled->load())safe->output_.setText(styleReport+profileReport+adaptiveReport+memoryReport+str(fusionReport)+(fused&&ok?juce::String(fr?"Interprétation multimodale non vérifiée :\n":"Unverified multimodal interpretation:\n"):juce::String())+str(result));
+                if(!cancelled->load())safe->output_.setText(styleReport+profileReport+adaptiveReport+decisionReport+memoryReport+str(fusionReport)+(fused&&ok?juce::String(fr?"Interprétation multimodale non vérifiée :\n":"Unverified multimodal interpretation:\n"):juce::String())+str(result));
                 safe->busy_=false;
                 safe->state_.setText(cancelled->load()?"Annulé / Cancelled":(valid?(audio?"WAV et MIDI prêts / WAV and MIDI ready":generate?"MIDI prêt / MIDI ready":"Terminé / Finished"):"Erreur / Error"),juce::dontSendNotification);
                 safe->refresh();
