@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyNexusAI VERSION 0.7.5 LANGUAGES C CXX)
+project(LibertyNexusAI VERSION 0.7.6 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(NEXUS_BUILD_TESTS "Build engine tests" ON)
@@ -20,6 +20,7 @@ add_library(nexus_core STATIC
     src/core/MultimodalMemory.cpp
     src/core/MultimodalLearning.cpp
     src/core/MultimodalPersonalization.cpp
+    src/core/MultimodalAdaptive.cpp
     src/core/MusicalIntelligence.cpp
     src/core/AgentRegistry.cpp
     src/core/NeuralCoordinator.cpp
@@ -362,6 +363,15 @@ if(NEXUS_BUILD_TESTS)
         target_compile_options(nexus_multimodal_personalization_tests PRIVATE -UNDEBUG)
     endif()
     add_test(NAME nexus_multimodal_personalization_tests COMMAND nexus_multimodal_personalization_tests)
+
+    add_executable(nexus_multimodal_adaptive_tests tests/multimodal_adaptive_tests.cpp)
+    target_link_libraries(nexus_multimodal_adaptive_tests PRIVATE nexus_core)
+    if(MSVC)
+        target_compile_options(nexus_multimodal_adaptive_tests PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(nexus_multimodal_adaptive_tests PRIVATE -UNDEBUG)
+    endif()
+    add_test(NAME nexus_multimodal_adaptive_tests COMMAND nexus_multimodal_adaptive_tests)
 
 endif()
 if(NEXUS_BUILD_PLUGIN)

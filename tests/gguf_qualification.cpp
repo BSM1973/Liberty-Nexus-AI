@@ -12,6 +12,7 @@
 #include "nexus/MultimodalMemory.h"
 #include "nexus/MultimodalLearning.h"
 #include "nexus/MultimodalPersonalization.h"
+#include "nexus/MultimodalAdaptive.h"
 #include <chrono>
 #include <iostream>
 #include <filesystem>
@@ -621,6 +622,11 @@ int main(int argc,char** argv){
     const auto personalizationPrompt=nexus::preparePersonalizationPrompt(fusedPrompt,learning.choose(scope).style,*restoredProfile,memory,false);
     const auto personalizationReply=nexus::executePersonalizationPrompt(*understandingModel,"mix",personalizationPrompt);
     if(!personalizationReply.profileApplied||personalizationReply.text.empty())throw std::runtime_error("Personal profile not applied");
+    const auto adaptivePlan=nexus::adaptMultimodal(&context,&understood);
+    const auto adaptivePrompt=nexus::prepareAdaptivePrompt(fusedPrompt,adaptivePlan,learning.choose(scope).style,*restoredProfile,memory,false);
+    const auto adaptiveReply=nexus::executeAdaptivePrompt(*understandingModel,"mix",adaptivePrompt);
+    if(!adaptiveReply.guidanceApplied||adaptiveReply.text.empty()||(!adaptivePlan.allowHistory()&&adaptiveReply.recalled!=0))
+        throw std::runtime_error("Adaptive evidence policy not applied");
     const auto& interpretation=memoryReply.text;
     if(memoryReply.recalled!=1||!memory.remember("Current evidence",interpretation)||memory.size()!=2)
         throw std::runtime_error("Session memory inference mismatch");
@@ -645,6 +651,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_MULTIMODAL_MEMORY_PASS; recalled="<<memoryReply.recalled<<" cleared=1 interpretation_unverified=1\n";
     std::cout<<"NEURAL_MULTIMODAL_LEARNING_PASS; explicit_feedback=1 style_applied=1 interpretation_unverified=1\n";
     std::cout<<"NEURAL_MULTIMODAL_PERSONALIZATION_PASS; profile_roundtrip=1 profile_applied=1 interpretation_unverified=1\n";
+    std::cout<<"NEURAL_MULTIMODAL_ADAPTIVE_PASS; guidance_applied=1 history_allowed="<<adaptivePlan.allowHistory()<<" recalled="<<adaptiveReply.recalled<<" interpretation_unverified=1\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
