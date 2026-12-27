@@ -7,6 +7,7 @@
 #include "nexus/MultimodalIntelligence.h"
 #include "nexus/MultimodalMemory.h"
 #include "nexus/MultimodalLearning.h"
+#include "nexus/MultimodalPersonalization.h"
 #include <thread>
 #include <atomic>
 class NexusEditor final : public juce::AudioProcessorEditor {
@@ -26,10 +27,14 @@ private:
     void exportStems();
     void understandAudio();
     void separateAudio();
-    juce::ComboBox language_, agents_, models_, responseStyle_;
+    juce::ComboBox language_, agents_, models_, responseStyle_, focus_, experience_;
     juce::Label title_, subtitle_, state_, details_, midiDetails_, audioDetails_, learningDetails_;
-    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_, audioUnderstand_, sourceSeparate_, audioClear_, memoryClear_, useful_, revise_, learningReset_;
+    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_, audioUnderstand_, sourceSeparate_, audioClear_, memoryClear_, useful_, revise_, learningReset_, profileSave_, profileLoad_;
     juce::TextEditor instruction_, output_;
+    nexus::PersonalProfile profile() const;
+    void profileChanged();
+    void saveProfile();
+    void loadProfile();
     nexus::MultimodalMemory memory_;
     nexus::MultimodalLearning learning_;
     nexus::LearningScope learningScope() const;
