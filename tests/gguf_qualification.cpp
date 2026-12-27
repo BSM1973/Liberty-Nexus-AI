@@ -9,6 +9,7 @@
 #include "nexus/AudioGeneration.h"
 #include "nexus/AudioUnderstanding.h"
 #include "nexus/MultimodalIntelligence.h"
+#include "nexus/MultimodalMemory.h"
 #include <chrono>
 #include <iostream>
 #include <filesystem>
@@ -575,7 +576,7 @@ int main(int argc,char** argv){
     for(unsigned k=0;k<3;++k)if(separation.wav[k].size()!=58+8*excerptFrames||!std::isfinite(separation.rms[k]))
         throw std::runtime_error("DSP separation stem mismatch");
     std::cout<<"NEURAL_AUDIO_UNDERSTANDING_START\n"<<std::flush;
-    auto understandingModel=nexus::makeGgufModel(cancel,{},compute,32);
+    auto understandingModel=std::make_unique<nexus::LocalInference>(nexus::makeGgufModel(cancel,{},compute,32));
     understandingModel->load(std::filesystem::u8path(argv[1]));
     const auto reference=nexus::audioContextReference(context);
     const auto interpretedContext=nexus::interpretAudioContext(understood,reference);
@@ -599,8 +600,17 @@ int main(int argc,char** argv){
        std::none_of(reasoning.steps.begin(),reasoning.steps.end(),[](const auto& step){
            return step.domain==nexus::MultimodalReasoningDomain::structure&&step.action==nexus::MultimodalReasoningAction::inspectSeparately;}))
         throw std::runtime_error("Multimodal reasoning plan mismatch");
-    const auto interpretation=understandingModel->infer(fusedPrompt,"mix");
-    const auto separationInterpretation=understandingModel->infer(nexus::sourceSeparationPrompt(separation,false),"mix");
+    nexus::MultimodalMemory memory;
+    memory.remember("Prior listening check","Keep MIDI and audio observations independent.");
+    const auto recalled=memory.augment(fusedPrompt,false);
+    if(recalled.recalled!=1||recalled.text.find("Prior listening check")==std::string::npos)
+        throw std::runtime_error("Session memory prompt mismatch");
+    const auto memoryReply=nexus::executeMemoryPrompt(*understandingModel,fusedPrompt,"mix",recalled);
+    const auto& interpretation=memoryReply.text;
+    if(memoryReply.recalled!=1||!memory.remember("Current evidence",interpretation)||memory.size()!=2)
+        throw std::runtime_error("Session memory inference mismatch");
+    memory.clear();if(memory.size()!=0)throw std::runtime_error("Session memory clear failed");
+    const auto separationInterpretation=understandingModel->execute(nexus::sourceSeparationPrompt(separation,false),"mix");
     if(separationInterpretation.empty())throw std::runtime_error("No separation interpretation");
     understandingModel.reset();
     if(interpretation.empty())throw std::runtime_error("Audio understanding model returned no interpretation");
@@ -617,6 +627,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_MULTIMODAL_INTELLIGENCE_PASS; modalities=text,midi,measured_audio interpretation_unverified=1\n";
     std::cout<<"NEURAL_MULTIMODAL_CONTEXT_FUSION_PASS; independent_candidates=1\n"<<nexus::contextFusionSummary(fusion,false)<<"\n";
     std::cout<<"NEURAL_MULTIMODAL_REASONING_PASS; advisory_steps="<<reasoning.steps.size()<<" interpretation_unverified=1\n"<<nexus::multimodalReasoningSummary(reasoning,false)<<"\n";
+    std::cout<<"NEURAL_MULTIMODAL_MEMORY_PASS; recalled="<<memoryReply.recalled<<" cleared=1 interpretation_unverified=1\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";

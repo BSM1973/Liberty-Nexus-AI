@@ -4,7 +4,12 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 namespace nexus {
+// Only raised before model generation when the prompt/token budget is rejected.
+class PromptBudgetExceeded : public std::runtime_error {
+public: using std::runtime_error::runtime_error;
+};
 // Adapter contract: implementations must actually load and execute a model.
 class LocalModel {
 public:

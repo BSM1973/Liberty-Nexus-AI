@@ -61,12 +61,12 @@ public:
     std::string infer(std::string_view prompt, std::string_view agent) override {
         check();
         if(!model_) throw std::runtime_error("Modèle absent.");
-        if(prompt.size()>8192 || agent.size()>128) throw std::runtime_error("Instruction trop longue.");
+        if(prompt.size()>8192 || agent.size()>128) throw PromptBudgetExceeded("Instruction trop longue.");
         const std::string input = "You are a music production assistant. Role: "+std::string(agent)+"\nUser: "+std::string(prompt)+"\nAssistant:";
         const auto* vocab = llama_model_get_vocab(model_.get());
         std::vector<llama_token> tokens(input.size()+16);
         auto n = llama_tokenize(vocab,input.data(),static_cast<int>(input.size()),tokens.data(),static_cast<int>(tokens.size()),true,false);
-        if(n<=0 || n>(generation_?1408:1536)) throw std::runtime_error("Contexte invalide ou trop long.");
+        if(n<=0 || n>(generation_?1408:1536)) throw PromptBudgetExceeded("Contexte invalide ou trop long.");
         tokens.resize(static_cast<size_t>(n));
         auto cp = llama_context_default_params();
         cp.offload_kqv=gpuLoaded_;
