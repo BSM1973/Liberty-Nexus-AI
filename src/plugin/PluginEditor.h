@@ -6,6 +6,7 @@
 #include "nexus/AudioGeneration.h"
 #include "nexus/MultimodalIntelligence.h"
 #include "nexus/MultimodalMemory.h"
+#include "nexus/MultimodalLearning.h"
 #include <thread>
 #include <atomic>
 class NexusEditor final : public juce::AudioProcessorEditor {
@@ -25,11 +26,14 @@ private:
     void exportStems();
     void understandAudio();
     void separateAudio();
-    juce::ComboBox language_, agents_, models_;
-    juce::Label title_, subtitle_, state_, details_, midiDetails_, audioDetails_;
-    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_, audioUnderstand_, sourceSeparate_, audioClear_, memoryClear_;
+    juce::ComboBox language_, agents_, models_, responseStyle_;
+    juce::Label title_, subtitle_, state_, details_, midiDetails_, audioDetails_, learningDetails_;
+    juce::TextButton import_, assign_, remove_, execute_, cancel_, midiImport_, midiClear_, generate_, midiExport_, audioGenerate_, audioExport_, stemsExport_, audioUnderstand_, sourceSeparate_, audioClear_, memoryClear_, useful_, revise_, learningReset_;
     juce::TextEditor instruction_, output_;
     nexus::MultimodalMemory memory_;
+    nexus::MultimodalLearning learning_;
+    nexus::LearningScope learningScope() const;
+    std::optional<nexus::ResponseStyle> selectedStyle() const;
     std::optional<nexus::MusicalContext> musicalContext_;
     juce::String midiName_, audioName_;
     std::shared_ptr<const nexus::AudioUnderstanding> audioContext_;

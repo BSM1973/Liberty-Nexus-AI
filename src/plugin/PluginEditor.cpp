@@ -5,6 +5,7 @@
 #include "nexus/AudioGeneration.h"
 #include "nexus/AudioUnderstanding.h"
 #include <cmath>
+#include <algorithm>
 #include <stdexcept>
 #ifdef NEXUS_HAS_LLAMA
 #include "nexus/GgufModel.h"
@@ -77,19 +78,19 @@ nexus::MusicalContext readMidiContext(const juce::File& file){
 juce::File settings(){return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("NexusAI").getChildFile("models.xml");}
 }
 NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
-    for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&audioClear_,&memoryClear_,&midiDetails_,&audioDetails_,&instruction_,&output_})addAndMakeVisible(c);
+    for(auto* c:std::initializer_list<juce::Component*>{&language_,&agents_,&models_,&title_,&subtitle_,&state_,&details_,&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&audioClear_,&memoryClear_,&responseStyle_,&useful_,&revise_,&learningReset_,&learningDetails_,&midiDetails_,&audioDetails_,&instruction_,&output_})addAndMakeVisible(c);
     title_.setText("LIBERTY NEXUS AI",juce::dontSendNotification);
     title_.setFont(juce::Font(juce::FontOptions(30.f,juce::Font::bold)));
-    subtitle_.setText("NEURAL MULTIMODAL MEMORY / v0.7.3",juce::dontSendNotification);
+    subtitle_.setText("NEURAL MULTIMODAL LEARNING / v0.7.4",juce::dontSendNotification);
     subtitle_.setColour(juce::Label::textColourId,juce::Colour(0xff70dfff));
     language_.addItem("Français",1);language_.addItem("English",2);language_.setSelectedId(1);
     agents_.addItem("NEXUS CENTRAL AI",1);
     int i=2;for(auto a:nexus::AgentRegistry::all())agents_.addItem(str(a.displayName),i++);
     agents_.setSelectedId(1);
     instruction_.setMultiLine(true);output_.setMultiLine(true);output_.setReadOnly(true);
-    for(auto* b:{&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&audioClear_,&memoryClear_})b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff193b55));
+    for(auto* b:{&import_,&assign_,&remove_,&execute_,&cancel_,&midiImport_,&midiClear_,&generate_,&midiExport_,&audioGenerate_,&audioExport_,&stemsExport_,&audioUnderstand_,&sourceSeparate_,&audioClear_,&memoryClear_,&useful_,&revise_,&learningReset_})b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff193b55));
     language_.onChange=[this]{translate();refresh();};
-    agents_.onChange=[this]{memory_.clear();refresh();};models_.onChange=[this]{refresh();};
+    agents_.onChange=[this]{memory_.clear();learning_.invalidateFeedback();refresh();};models_.onChange=[this]{refresh();};
     import_.onClick=[this]{
         chooser_=std::make_unique<juce::FileChooser>("GGUF",juce::File{},"*.gguf");
         chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<NexusEditor>(this)](const juce::FileChooser& fc){
@@ -98,13 +99,13 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
             catch(const std::exception& e){safe->state_.setText(str(e.what()),juce::dontSendNotification);}
         });
     };
-    assign_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.assign(agentId(agents_.getSelectedId()),entries_[static_cast<size_t>(n-1)].id);memory_.clear();persist();refresh();}};
-    remove_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.remove(entries_[static_cast<size_t>(n-1)].id);memory_.clear();persist();refresh();}};
+    assign_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.assign(agentId(agents_.getSelectedId()),entries_[static_cast<size_t>(n-1)].id);memory_.clear();learning_.invalidateFeedback();persist();refresh();}};
+    remove_.onClick=[this]{int n=models_.getSelectedId();if(n>0&&n<=static_cast<int>(entries_.size())){manager_.remove(entries_[static_cast<size_t>(n-1)].id);memory_.clear();learning_.invalidateFeedback();persist();refresh();}};
     midiImport_.onClick=[this]{
         chooser_=std::make_unique<juce::FileChooser>("MIDI",juce::File{},"*.mid;*.midi");
         chooser_->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<NexusEditor>(this)](const juce::FileChooser& fc){
             if(!safe||safe->busy_||fc.getResult()==juce::File{})return;
-            try{auto context=readMidiContext(fc.getResult());safe->memory_.clear();safe->musicalContext_=std::move(context);safe->midiName_=fc.getResult().getFileName();safe->refresh();safe->state_.setText("MIDI analysé / MIDI analyzed",juce::dontSendNotification);}
+            try{auto context=readMidiContext(fc.getResult());safe->memory_.clear();safe->learning_.invalidateFeedback();safe->musicalContext_=std::move(context);safe->midiName_=fc.getResult().getFileName();safe->refresh();safe->state_.setText("MIDI analysé / MIDI analyzed",juce::dontSendNotification);}
             catch(const std::exception& e){
                 auto message=str(e.what());
                 if(safe->musicalContext_)message+=" / MIDI précédent conservé / Previous MIDI retained";
@@ -112,7 +113,7 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
             }
         });
     };
-    midiClear_.onClick=[this]{if(busy_)return;memory_.clear();musicalContext_.reset();midiName_.clear();refresh();};
+    midiClear_.onClick=[this]{if(busy_)return;memory_.clear();learning_.invalidateFeedback();musicalContext_.reset();midiName_.clear();refresh();};
     execute_.onClick=[this]{run();};
     generate_.onClick=[this]{run(true);};
     midiExport_.onClick=[this]{exportMidi();};
@@ -120,8 +121,12 @@ NexusEditor::NexusEditor(NexusProcessor& p):juce::AudioProcessorEditor(p){
     audioExport_.onClick=[this]{exportAudio();};
     stemsExport_.onClick=[this]{exportStems();};
     audioUnderstand_.onClick=[this]{understandAudio();};
-    audioClear_.onClick=[this]{if(!busy_){memory_.clear();audioContext_.reset();audioName_.clear();refresh();}};
-    memoryClear_.onClick=[this]{if(!busy_){memory_.clear();refresh();}};
+    audioClear_.onClick=[this]{if(!busy_){memory_.clear();learning_.invalidateFeedback();audioContext_.reset();audioName_.clear();refresh();}};
+    memoryClear_.onClick=[this]{if(!busy_){memory_.clear();learning_.invalidateFeedback();refresh();}};
+    responseStyle_.onChange=[this]{refresh();};
+    useful_.onClick=[this]{if(!busy_&&learning_.feedback(true)){state_.setText("Préférence renforcée / Preference reinforced",juce::dontSendNotification);refresh();}};
+    revise_.onClick=[this]{if(!busy_&&learning_.feedback(false)){state_.setText("Retour enregistré / Feedback recorded",juce::dontSendNotification);refresh();}};
+    learningReset_.onClick=[this]{if(!busy_){learning_.clear();responseStyle_.setSelectedId(1,juce::dontSendNotification);refresh();}};
     sourceSeparate_.onClick=[this]{separateAudio();};
     cancel_.onClick=[this]{if(cancelled_)cancelled_->store(true);state_.setText("Annulation / Cancelling…",juce::dontSendNotification);};
     restore();translate();refresh();
@@ -135,6 +140,13 @@ void NexusEditor::translate(){
     sourceSeparate_.setTooltip(fr?"Séparation DSP H/P/R, 30 s maximum, export float32":"DSP H/P/R separation, up to 30 s, float32 export");
     audioUnderstand_.setButtonText(fr?"Analyser WAV":"Analyze WAV");
     audioClear_.setButtonText(fr?"Effacer WAV":"Clear WAV");
+    const auto styleId=std::max(1,responseStyle_.getSelectedId());
+    responseStyle_.clear(juce::dontSendNotification);
+    responseStyle_.addItem(fr?"Format automatique":"Automatic format",1);
+    for(unsigned i=0;i<4;++i)responseStyle_.addItem(str(nexus::responseStyleName(static_cast<nexus::ResponseStyle>(i),fr)),static_cast<int>(i)+2);
+    responseStyle_.setSelectedId(styleId,juce::dontSendNotification);
+    responseStyle_.setTooltip(fr?"Format de la prochaine réponse Exécuter":"Format of the next Run response");
+    useful_.setButtonText(fr?"Utile":"Useful");revise_.setButtonText(fr?"À revoir":"Needs work");learningReset_.setButtonText(fr?"Réinit. profil":"Reset profile");
     memoryClear_.setTooltip(fr?"Effacer les échanges de la session, sans supprimer le WAV ou MIDI":"Clear session exchanges, keeping WAV and MIDI");
     audioClear_.setTooltip(fr?"Retirer le contexte WAV des prochaines réponses":"Remove WAV context from subsequent replies");
     audioUnderstand_.setTooltip(fr?"Analyse spectrale, dynamique, rythmique, tonale, timbrale et structurelle, WAV mono/stéréo, non destructive":"Spectral, dynamic, rhythmic, tonal, timbre and structure analysis, mono/stereo WAV, non-destructive");
@@ -144,6 +156,11 @@ void NexusEditor::translate(){
     stemsExport_.setButtonText(fr?"Stems":"Export stems");stemsExport_.setTooltip(fr?"Exporter les 7 stems et le mix dans un nouveau dossier":"Export seven stems and mix to a new folder");
     audioGenerate_.setTooltip(fr?"Composition et sound design neuronaux, synthèse locale":"Neural composition and sound design, local synthesis");
     instruction_.setTextToShowWhenEmpty(fr?"Décris ton objectif musical…":"Describe your musical goal…",juce::Colour(0xff8ba3bb));
+}
+nexus::LearningScope NexusEditor::learningScope() const{return {static_cast<unsigned>(std::max(1,agents_.getSelectedId())),musicalContext_.has_value(),audioContext_!=nullptr};}
+std::optional<nexus::ResponseStyle> NexusEditor::selectedStyle() const{
+    const auto id=responseStyle_.getSelectedId();if(id<2||id>5)return std::nullopt;
+    return static_cast<nexus::ResponseStyle>(id-2);
 }
 void NexusEditor::refresh(){
     auto old=models_.getSelectedId();std::string selected;if(old>0&&old<=static_cast<int>(entries_.size()))selected=entries_[static_cast<size_t>(old-1)].id;
@@ -156,6 +173,9 @@ void NexusEditor::refresh(){
     audioDetails_.setText(audioContext_?audioName_+" / "+juce::String(double(audioContext_->frames)/audioContext_->sampleRate,1)+" s":(fr?"Aucun contexte WAV":"No WAV context"),juce::dontSendNotification);
     memoryClear_.setButtonText((fr?juce::String("Vider mémoire : "):juce::String("Clear memory: "))+juce::String(static_cast<int>(memory_.size())));
     memoryClear_.setEnabled(!busy_&&memory_.size()>0);agents_.setEnabled(!busy_);
+    const auto choice=learning_.choose(learningScope(),selectedStyle());
+    learningDetails_.setText((choice.learned?(fr?juce::String("Appris : "):juce::String("Learned: ")):juce::String())+str(nexus::responseStyleName(choice.style,fr)),juce::dontSendNotification);
+    responseStyle_.setEnabled(!busy_);useful_.setEnabled(!busy_&&learning_.canRate());revise_.setEnabled(!busy_&&learning_.canRate());learningReset_.setEnabled(!busy_);
     audioUnderstand_.setEnabled(!busy_);sourceSeparate_.setEnabled(!busy_);audioClear_.setEnabled(!busy_&&audioContext_!=nullptr);
     midiImport_.setEnabled(!busy_);midiClear_.setEnabled(!busy_&&musicalContext_.has_value());
     import_.setEnabled(!busy_);assign_.setEnabled(!busy_&&!entries_.empty());remove_.setEnabled(!busy_&&!entries_.empty());execute_.setEnabled(!busy_&&a.has_value());cancel_.setEnabled(busy_);generate_.setEnabled(!busy_&&a.has_value());midiExport_.setEnabled(!busy_&&generatedMidi_!=nullptr);audioGenerate_.setEnabled(!busy_&&a.has_value());audioExport_.setEnabled(!busy_&&generatedAudio_!=nullptr);stemsExport_.setEnabled(!busy_&&generatedStems_!=nullptr);
@@ -247,7 +267,7 @@ void NexusEditor::understandAudio(){
         auto goal=safe->instruction_.getText().toStdString();
         if(goal.size()>1000){safe->state_.setText(fr?"Instruction trop longue (1000 octets maximum)":"Instruction too long (1000 bytes maximum)",juce::dontSendNotification);return;}
         safe->cancelled_=std::make_shared<std::atomic_bool>(false);
-        safe->busy_=true;safe->refresh();safe->state_.setText(fr?"Analyse WAV locale…":"Local WAV analysis…",juce::dontSendNotification);
+        safe->learning_.invalidateFeedback();safe->busy_=true;safe->refresh();safe->state_.setText(fr?"Analyse WAV locale…":"Local WAV analysis…",juce::dontSendNotification);
         safe->worker_=std::thread([safe,file,id,modelPath,goal,fr,midi,name,cancelled=safe->cancelled_]{
             std::string report,rememberedAnswer;bool ok=false;
             const auto rememberedGoal=goal.empty()?(fr?std::string("Interpréter les mesures disponibles."):std::string("Interpret the available measurements.")):goal;
@@ -304,7 +324,7 @@ void NexusEditor::separateAudio(){
                 const auto id=agentId(safe->agents_.getSelectedId());const auto assigned=safe->manager_.assigned(id);
                 const auto modelPath=assigned?std::optional<std::filesystem::path>(assigned->path):std::nullopt;
                 safe->cancelled_=std::make_shared<std::atomic_bool>(false);
-                safe->busy_=true;safe->refresh();safe->state_.setText(fr?"Séparation DSP locale…":"Local DSP separation…",juce::dontSendNotification);
+                safe->learning_.invalidateFeedback();safe->busy_=true;safe->refresh();safe->state_.setText(fr?"Séparation DSP locale…":"Local DSP separation…",juce::dontSendNotification);
                 safe->worker_=std::thread([safe,file,parent,fr,id,modelPath,cancelled=safe->cancelled_]{
                     std::string report;bool ok=false;
                     try{
@@ -345,14 +365,16 @@ void NexusEditor::run(bool generate,bool audio){
     try{if(fused){const auto f=nexus::fuseMultimodalContext(musicalContext_?&*musicalContext_:nullptr,audioContext_.get());
         fusionReport=nexus::contextFusionSummary(f,fr)+"\n"+nexus::multimodalReasoningSummary(nexus::reasonMultimodal(f),fr)+"\n\n";}
         prompt=generate?nexus::generationPrompt(prompt,id,musicalContext_):nexus::multimodalPrompt(prompt,id,musicalContext_?&*musicalContext_:nullptr,audioContext_.get(),fr);}catch(const std::exception& e){state_.setText(str(e.what()),juce::dontSendNotification);return;}
-    const auto remembered=generate?nexus::MemoryPrompt{prompt,0,false}:memory_.augment(prompt,fr);
+    const auto choice=learning_.choose(learningScope(),selectedStyle());
+    const auto learnedPrompt=generate?nexus::LearningPrompt{}:nexus::prepareLearningPrompt(prompt,choice.style,memory_,fr);
+    learning_.invalidateFeedback();
     if(generate){generatedMidi_.reset();generatedAudio_.reset();generatedStems_.reset();}
     if(worker_.joinable())worker_.join();
     cancelled_=std::make_shared<std::atomic_bool>(false);
     busy_=true;refresh();state_.setText(audio?"Génération WAV locale / Local WAV generation…":generate?"Génération MIDI locale / Local MIDI generation…":"Inférence locale / Local inference…",juce::dontSendNotification);
     auto safe=juce::Component::SafePointer<NexusEditor>(this);
-    worker_=std::thread([safe,path=m->path,id,prompt,soundGoal,generate,audio,fused,fr,fusionReport,remembered,cancelled=cancelled_]{
-        std::string result;bool ok=false;unsigned recalled=0;bool omitted=false;
+    worker_=std::thread([safe,path=m->path,id,prompt,soundGoal,generate,audio,fused,fr,fusionReport,learnedPrompt,choice,cancelled=cancelled_]{
+        std::string result;bool ok=false;unsigned recalled=0;bool omitted=false,styleApplied=false;
         std::shared_ptr<const std::vector<std::uint8_t>> midi,wav;
         std::shared_ptr<const nexus::GeneratedMultitrack> stems;
         try{
@@ -363,7 +385,7 @@ void NexusEditor::run(bool generate,bool audio){
                 });
                 nexus::LocalInference backend(std::move(model));backend.load(path);
                 if(generate)result=backend.execute(prompt,id);
-                else{auto reply=nexus::executeMemoryPrompt(backend,prompt,id,remembered);result=std::move(reply.text);recalled=reply.recalled;omitted=reply.omitted;}
+                else{auto reply=nexus::executeLearningPrompt(backend,id,learnedPrompt);result=std::move(reply.text);recalled=reply.recalled;omitted=reply.historyOmitted;styleApplied=reply.styleApplied;}
             }
             if(generate){
                 auto finalized=nexus::finalizeGeneration(result);
@@ -419,13 +441,14 @@ void NexusEditor::run(bool generate,bool audio){
             }
             ok=true;
         }catch(const std::exception& e){result=e.what();}catch(...){result="Erreur inconnue du moteur neuronal.";}
-        juce::MessageManager::callAsync([safe,result,ok,cancelled,midi,wav,stems,generate,audio,fused,fr,fusionReport,soundGoal,recalled,omitted]{
+        juce::MessageManager::callAsync([safe,result,ok,cancelled,midi,wav,stems,generate,audio,fused,fr,fusionReport,soundGoal,recalled,omitted,styleApplied,choice]{
             if(safe){
                 const bool valid=ok&&!cancelled->load();
-                if(!generate&&valid)safe->memory_.remember(soundGoal,result);
+                if(!generate&&valid&&safe->memory_.remember(soundGoal,result)&&styleApplied)safe->learning_.completed(choice);
                 if(generate&&valid){safe->generatedMidi_=midi;safe->generatedAudio_=wav;safe->generatedStems_=stems;}
+                const auto styleReport=!generate&&valid?(fr?juce::String("Format : "):juce::String("Format: "))+(styleApplied?str(nexus::responseStyleName(choice.style,fr)):(fr?juce::String("non appliqué (limite de contexte)"):juce::String("not applied (context limit)"))+"\n":juce::String();
                 const auto memoryReport=!generate&&valid?(fr?juce::String("Historique utilisé : "):juce::String("History used: "))+juce::String(static_cast<int>(recalled))+(omitted?(fr?" (partiel ou omis)":" (partial or omitted)"):"")+"\n\n":juce::String();
-                if(!cancelled->load())safe->output_.setText(memoryReport+str(fusionReport)+(fused&&ok?juce::String(fr?"Interprétation multimodale non vérifiée :\n":"Unverified multimodal interpretation:\n"):juce::String())+str(result));
+                if(!cancelled->load())safe->output_.setText(styleReport+memoryReport+str(fusionReport)+(fused&&ok?juce::String(fr?"Interprétation multimodale non vérifiée :\n":"Unverified multimodal interpretation:\n"):juce::String())+str(result));
                 safe->busy_=false;
                 safe->state_.setText(cancelled->load()?"Annulé / Cancelled":(valid?(audio?"WAV et MIDI prêts / WAV and MIDI ready":generate?"MIDI prêt / MIDI ready":"Terminé / Finished"):"Erreur / Error"),juce::dontSendNotification);
                 safe->refresh();
@@ -448,6 +471,8 @@ void NexusEditor::resized(){
     row=r.removeFromTop(38);int w=row.getWidth()/3;import_.setBounds(row.removeFromLeft(w).reduced(3));assign_.setBounds(row.removeFromLeft(w).reduced(3));remove_.setBounds(row.reduced(3));details_.setBounds(r.removeFromTop(28));
     row=r.removeFromTop(34);const int actionWidth=std::min(130,row.getWidth()/5);midiImport_.setBounds(row.removeFromLeft(actionWidth).reduced(3));midiClear_.setBounds(row.removeFromLeft(actionWidth).reduced(3));memoryClear_.setBounds(row.removeFromLeft(actionWidth).reduced(3));midiDetails_.setBounds(row.reduced(3));
     row=r.removeFromTop(34);audioUnderstand_.setBounds(row.removeFromLeft(actionWidth).reduced(3));audioClear_.setBounds(row.removeFromLeft(actionWidth).reduced(3));sourceSeparate_.setBounds(row.removeFromLeft(actionWidth).reduced(3));audioDetails_.setBounds(row.reduced(3));
+    row=r.removeFromTop(34);const int styleWidth=std::min(190,row.getWidth()/3);responseStyle_.setBounds(row.removeFromLeft(styleWidth).reduced(3));
+    const int feedbackWidth=std::min(112,row.getWidth()/4);useful_.setBounds(row.removeFromLeft(feedbackWidth).reduced(3));revise_.setBounds(row.removeFromLeft(feedbackWidth).reduced(3));learningReset_.setBounds(row.removeFromLeft(feedbackWidth).reduced(3));learningDetails_.setBounds(row.reduced(3));
     state_.setBounds(r.removeFromBottom(28));auto controls=r.removeFromBottom(38);int controlWidth=controls.getWidth()/7;execute_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));generate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));midiExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioGenerate_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));audioExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));stemsExport_.setBounds(controls.removeFromLeft(controlWidth).reduced(3));cancel_.setBounds(controls.reduced(3));instruction_.setBounds(r.removeFromTop(r.getHeight()/3).reduced(3));output_.setBounds(r.reduced(3));
 }
 

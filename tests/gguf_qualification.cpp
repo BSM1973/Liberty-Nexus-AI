@@ -10,6 +10,7 @@
 #include "nexus/AudioUnderstanding.h"
 #include "nexus/MultimodalIntelligence.h"
 #include "nexus/MultimodalMemory.h"
+#include "nexus/MultimodalLearning.h"
 #include <chrono>
 #include <iostream>
 #include <filesystem>
@@ -605,7 +606,14 @@ int main(int argc,char** argv){
     const auto recalled=memory.augment(fusedPrompt,false);
     if(recalled.recalled!=1||recalled.text.find("Prior listening check")==std::string::npos)
         throw std::runtime_error("Session memory prompt mismatch");
-    const auto memoryReply=nexus::executeMemoryPrompt(*understandingModel,fusedPrompt,"mix",recalled);
+    nexus::MultimodalLearning learning;
+    const nexus::LearningScope scope{1,true,true};
+    learning.completed(learning.choose(scope,nexus::ResponseStyle::concise));
+    if(!learning.feedback(true)||!learning.choose(scope).learned||learning.choose(scope).style!=nexus::ResponseStyle::concise)
+        throw std::runtime_error("Preference learning mismatch");
+    const auto learningPrompt=nexus::prepareLearningPrompt(fusedPrompt,learning.choose(scope).style,memory,false);
+    const auto memoryReply=nexus::executeLearningPrompt(*understandingModel,"mix",learningPrompt);
+    if(!memoryReply.styleApplied)throw std::runtime_error("Learned response preference not applied");
     const auto& interpretation=memoryReply.text;
     if(memoryReply.recalled!=1||!memory.remember("Current evidence",interpretation)||memory.size()!=2)
         throw std::runtime_error("Session memory inference mismatch");
@@ -628,6 +636,7 @@ int main(int argc,char** argv){
     std::cout<<"NEURAL_MULTIMODAL_CONTEXT_FUSION_PASS; independent_candidates=1\n"<<nexus::contextFusionSummary(fusion,false)<<"\n";
     std::cout<<"NEURAL_MULTIMODAL_REASONING_PASS; advisory_steps="<<reasoning.steps.size()<<" interpretation_unverified=1\n"<<nexus::multimodalReasoningSummary(reasoning,false)<<"\n";
     std::cout<<"NEURAL_MULTIMODAL_MEMORY_PASS; recalled="<<memoryReply.recalled<<" cleared=1 interpretation_unverified=1\n";
+    std::cout<<"NEURAL_MULTIMODAL_LEARNING_PASS; explicit_feedback=1 style_applied=1 interpretation_unverified=1\n";
     std::cout<<"NEURAL_GENERATION_FINAL_LOCK_PASS; midi_bytes="<<finalized.midi.size()<<" tracks=7 bars=16\n";
     std::cout<<"NEURAL_REASONING_GENERATION_PASS; reviewed_sections=4 alternatives_selected="<<changed
         <<" notes="<<reasoned.notes.size()<<" midi_bytes="<<reasonedMidi.size()<<"\n";
